@@ -86,10 +86,16 @@ $items = $stmt->fetchAll();
             <tbody>
                 <?php foreach($items as $item): ?>
                 <tr class="border-b border-gray-100 py-1">
-                    <td class="text-left py-1 truncate max-w-[100px]"><?= htmlspecialchars($item['product_name']) ?></td>
-                    <td class="text-center py-1"><?= $item['quantity'] ?></td>
-                    <td class="text-right py-1"><?= number_format($item['unit_price'], 0) ?></td>
-                    <td class="text-right py-1"><?= number_format($item['subtotal'], 0) ?></td>
+                    <!-- 🛠️ FIXED: Changed $item['spec'] to $item['selected_spec'] -->
+                    <td class="text-left py-1 max-w-[120px]">
+                        <div class="font-bold leading-tight"><?= htmlspecialchars($item['product_name']) ?></div>
+                        <?php if(!empty($item['selected_spec']) && $item['selected_spec'] !== 'Standard'): ?>
+                            <div class="text-[11px] text-gray-600">(<?= htmlspecialchars($item['selected_spec']) ?>)</div>
+                        <?php endif; ?>
+                    </td>
+                    <td class="text-center py-1 align-top"><?= $item['quantity'] ?></td>
+                    <td class="text-right py-1 align-top"><?= number_format($item['unit_price'], 0) ?></td>
+                    <td class="text-right py-1 align-top"><?= number_format($item['subtotal'], 0) ?></td>
                 </tr>
                 <?php endforeach; ?>
             </tbody>
@@ -117,7 +123,6 @@ $items = $stmt->fetchAll();
             <i class="fas fa-print mr-2"></i> Print Receipt
         </button>
         
-        <!-- FIXED: Changed to return to pos.php -->
         <button onclick="window.location.href='pos.php'" class="bg-gray-700 text-white font-bold py-2 px-6 rounded shadow-lg hover:bg-gray-800 transition flex items-center">
             <i class="fas fa-arrow-left mr-2"></i> Return to POS
         </button>
