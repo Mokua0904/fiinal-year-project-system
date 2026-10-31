@@ -39,7 +39,7 @@ $items = $stmt_items->fetchAll();
     <style>
         /* CSS tailored for an 80mm thermal receipt printer */
         body {
-            font-family: 'Courier New', Courier, monospace; /* Monospace looks like a real receipt */
+            font-family: 'Courier New', Courier, monospace;
             font-size: 12px;
             color: #000;
             background-color: #fff;
@@ -104,7 +104,16 @@ $items = $stmt_items->fetchAll();
         <tbody>
             <?php foreach($items as $item): ?>
             <tr>
-                <td style="max-width: 150px;"><?= htmlspecialchars($item['product_name']) ?> <br><small>@ <?= number_format($item['unit_price'], 2) ?></small></td>
+                <td style="max-width: 150px;">
+                    <?= htmlspecialchars($item['product_name']) ?><br>
+                    
+                    <!-- THIS IS THE FIX: Display the spec if it exists -->
+                    <?php if(!empty($item['spec'])): ?>
+                        <small><strong>(<?= htmlspecialchars($item['spec']) ?>)</strong></small><br>
+                    <?php endif; ?>
+                    
+                    <small>@ <?= number_format($item['unit_price'], 2) ?></small>
+                </td>
                 <td class="text-center"><?= $item['quantity'] ?></td>
                 <td class="text-right"><?= number_format($item['subtotal'], 2) ?></td>
             </tr>
