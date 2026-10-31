@@ -1,1 +1,13 @@
+# Environment variables (M-Pesa keys)
 .env
+
+# Database files
+*.sqlite3
+*.sql
+
+# Uploaded images (optional, but keeps repo small)
+# assets/images/products/
+
+# OS generated files
+.DS_Store
+Thumbs.db
