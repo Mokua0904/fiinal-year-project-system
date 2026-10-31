@@ -54,10 +54,13 @@ try {
         $qty = $item['qty'];
         $price = $item['price'];
         $subtotal = $price * $qty;
+        
+        // 🛠️ FIX: Grab the selected spec from the incoming cart data
+        $selected_spec = $item['specs'] ?? 'Standard'; 
 
-        // Save item details
-        $stmt = $pdo->prepare("INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, subtotal) VALUES (?, ?, ?, ?, ?)");
-        $stmt->execute([$sale_id, $product_id, $qty, $price, $subtotal]);
+        // 🛠️ FIX: Added 'selected_spec' to the INSERT query
+        $stmt = $pdo->prepare("INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, subtotal, selected_spec) VALUES (?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$sale_id, $product_id, $qty, $price, $subtotal, $selected_spec]);
 
         // Deduct stock from products table
         $stmt = $pdo->prepare("UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?");
