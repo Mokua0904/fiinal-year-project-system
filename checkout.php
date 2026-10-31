@@ -28,7 +28,10 @@ foreach ($_SESSION['cart'] as $key => $item) {
     $product = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if ($product) {
-        $price = ($item['custom_price'] > 0) ? $item['custom_price'] : $product['selling_price'];
+        // Safely check if custom_price exists to prevent the Warning you saw earlier
+        $custom_price = isset($item['custom_price']) ? $item['custom_price'] : 0;
+        $price = ($custom_price > 0) ? $custom_price : $product['selling_price'];
+        
         $subtotal = $price * $item['qty'];
         $total_price += $subtotal;
 
@@ -37,7 +40,7 @@ foreach ($_SESSION['cart'] as $key => $item) {
             'name' => $product['product_name'],
             'price' => $price,
             'qty' => $item['qty'],
-            'spec' => $item['spec'],
+            'spec' => isset($item['spec']) ? $item['spec'] : 'Standard',
             'subtotal' => $subtotal
         ];
     }
@@ -56,7 +59,7 @@ foreach ($_SESSION['cart'] as $key => $item) {
         .payment-option { transition: all 0.2s ease; cursor: pointer; border: 2px solid #e5e7eb; }
         .payment-option.active { border-color: #22c55e; background-color: #f0fdf4; }
         .sticky-footer { position: fixed; bottom: 0; left: 0; right: 0; z-index: 50; }
-        .spinner { border: 3px solid rgba(255,255,255,0.3); border-radius: 50%; border-top: 3px solid #fff; width: 20px; height: 20px; animation: spin 1s linear infinite; }
+        .spinner { border: 3px solid rgba(34, 197, 94, 0.3); border-radius: 50%; border-top: 3px solid #22c55e; width: 40px; height: 40px; animation: spin 1s linear infinite; }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
     </style>
 </head>
@@ -138,7 +141,7 @@ foreach ($_SESSION['cart'] as $key => $item) {
             </form>
         </div>
 
-        <!-- Order Summary with DELETE BUTTON -->
+        <!-- Order Summary -->
         <div class="w-full md:w-2/5 order-1 md:order-2">
             <div class="bg-white rounded-2xl shadow-sm p-6 md:p-8 md:sticky md:top-8">
                 <h2 class="text-xl font-extrabold text-gray-900 mb-6">Order Summary</h2>
@@ -151,7 +154,6 @@ foreach ($_SESSION['cart'] as $key => $item) {
                                 <span class="inline-block mt-1 text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-bold uppercase"><?= htmlspecialchars($item['spec']) ?></span>
                                 <p class="text-xs text-gray-500 mt-1">Qty: <?= $item['qty'] ?> × Ksh <?= number_format($item['price'], 2) ?></p>
                                 
-                                <!-- DELETE BUTTON -->
                                 <a href="checkout.php?remove_key=<?= $item['key'] ?>" class="inline-block mt-2 text-red-500 hover:text-red-700 text-xs font-bold transition">
                                     <i class="fas fa-trash-alt mr-1"></i> Remove
                                 </a>
@@ -168,7 +170,7 @@ foreach ($_SESSION['cart'] as $key => $item) {
                     </div>
                 </div>
 
-                <button type="submit" form="checkoutForm" id="desktopSubmitBtn" class="hidden md:flex w-full mt-6 bg-[#1A1F2B] hover:bg-black text-white font-bold py-4 rounded-xl shadow-lg justify-center items-center gap-2 text-lg">
+                <button type="submit" form="checkoutForm" id="desktopSubmitBtn" class="hidden md:flex w-full mt-6 bg-[#1A1F2B] hover:bg-black text-white font-bold py-4 rounded-xl shadow-lg justify-center items-center gap-2 text-lg transition">
                     <i class="fas fa-lock text-green-400"></i> Pay with M-Pesa
                 </button>
             </div>
@@ -185,26 +187,38 @@ foreach ($_SESSION['cart'] as $key => $item) {
     <!-- Processing Modal -->
     <div id="processingModal" class="fixed inset-0 z-[100] hidden flex items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm p-4">
         <div class="bg-white rounded-3xl p-8 max-w-sm w-full text-center shadow-2xl relative">
+            
+            <!-- State 1: Sending STK Push -->
             <div id="state-loading">
-                <div class="w-20 h-20 mx-auto bg-green-100 rounded-full flex items-center justify-center mb-6">
-                    <div class="spinner border-green-500"></div>
+                <div class="mx-auto flex items-center justify-center mb-6">
+                    <div class="spinner"></div>
                 </div>
-                <h3 class="text-2xl font-extrabold text-gray-900 mb-2">Check your phone!</h3>
-                <p class="text-gray-500 mb-6 text-sm">We are sending an M-Pesa prompt to <strong id="displayPhone" class="text-gray-900"></strong>.</p>
+                <h3 class="text-2xl font-extrabold text-gray-900 mb-2">Sending Prompt...</h3>
+                <p class="text-gray-500 mb-6 text-sm">Initiating M-Pesa STK Push...</p>
             </div>
 
-            <!-- Success Screen with Return to Home button -->
+            <!-- State 2: Waiting for PIN -->
+            <div id="state-waiting" class="hidden">
+                <div class="w-20 h-20 mx-auto bg-green-100 rounded-full flex items-center justify-center mb-6">
+                    <i class="fas fa-mobile-alt text-3xl text-green-600 animate-bounce"></i>
+                </div>
+                <h3 class="text-2xl font-extrabold text-gray-900 mb-2">Check your phone!</h3>
+                <p class="text-gray-500 mb-6 text-sm">We sent an M-Pesa prompt to <strong id="displayPhone" class="text-gray-900"></strong>. Enter your PIN to complete the payment.</p>
+                <p class="text-xs text-gray-400">Do not close this page.</p>
+            </div>
+
+            <!-- State 3: Success -->
             <div id="state-success" class="hidden">
                 <div class="w-20 h-20 mx-auto bg-green-500 rounded-full flex items-center justify-center mb-6 text-white text-3xl">
                     <i class="fas fa-check"></i>
                 </div>
                 <h3 class="text-2xl font-extrabold text-gray-900 mb-2">Payment Received!</h3>
                 <p class="text-gray-500 mb-6 text-sm">Your order has been placed successfully.</p>
-                
                 <a href="index.php" class="block w-full bg-[#1A1F2B] hover:bg-black text-white font-bold py-3 rounded-xl transition">
                     <i class="fas fa-home mr-2"></i> Return to Home
                 </a>
             </div>
+
         </div>
     </div>
 
@@ -234,14 +248,21 @@ foreach ($_SESSION['cart'] as $key => $item) {
             event.preventDefault();
 
             const name = document.getElementById('customerName').value;
-            const phone = document.getElementById('customerPhone').value;
+            let phone = document.getElementById('customerPhone').value;
             const totalAmount = <?= $total_price ?>; 
 
+            // 🛠️ FIX: Format phone to 2547XXXXXXXX for Safaricom
+            phone = phone.replace(/\s+/g, '');
+            if (phone.startsWith('0')) {
+                phone = '254' + phone.substring(1);
+            }
+
             if (selectedMethod === 'mpesa') {
+                // Show Modal - Loading State
                 document.getElementById('processingModal').classList.remove('hidden');
                 document.getElementById('state-loading').classList.remove('hidden');
+                document.getElementById('state-waiting').classList.add('hidden');
                 document.getElementById('state-success').classList.add('hidden');
-                document.getElementById('displayPhone').innerText = phone;
 
                 let formData = new FormData();
                 formData.append('action', 'place_online_order'); 
@@ -249,13 +270,14 @@ foreach ($_SESSION['cart'] as $key => $item) {
                 formData.append('phone', phone);
                 formData.append('total', totalAmount);
 
-                // FIXED: Pointing to the actions/ folder
+                // Step 1: Save order to DB and get Order ID
                 fetch('actions/order_action.php', { method: 'POST', body: formData })
                 .then(res => res.json())
                 .then(orderData => {
                     
                     if (orderData.success) {
-                        // Trigger M-Pesa API
+                        
+                        // Step 2: Trigger M-Pesa STK Push
                         fetch('mpesa_api.php', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -269,24 +291,52 @@ foreach ($_SESSION['cart'] as $key => $item) {
                         .then(response => response.json())
                         .then(data => {
                             if (data.success) {
+                                // STK Push sent successfully
                                 document.getElementById('state-loading').classList.add('hidden');
-                                document.getElementById('state-success').classList.remove('hidden');
+                                document.getElementById('state-waiting').classList.remove('hidden');
+                                document.getElementById('displayPhone').innerText = phone;
+
+                                // Step 3: Start Polling to check payment status
+                                let pollCount = 0;
+                                const pollInterval = setInterval(() => {
+                                    pollCount++;
+                                    
+                                    // Check status.php for the order
+                                    fetch(`check_payment_status.php?order_id=${orderData.order_id}`)
+                                    .then(res => res.json())
+                                    .then(statusData => {
+                                        if (statusData.status === 'paid') {
+                                            clearInterval(pollInterval);
+                                            document.getElementById('state-waiting').classList.add('hidden');
+                                            document.getElementById('state-success').classList.remove('hidden');
+                                        }
+                                    })
+                                    .catch(err => console.log("Polling error:", err));
+
+                                    // Stop polling after 2 minutes (40 checks * 3s)
+                                    if (pollCount > 40) {
+                                        clearInterval(pollInterval);
+                                        alert("Payment timeout. Please check your M-Pesa messages.");
+                                        document.getElementById('processingModal').classList.add('hidden');
+                                    }
+                                }, 3000); // Check every 3 seconds
+
                             } else {
                                 alert("M-Pesa Error: " + data.message);
                                 document.getElementById('processingModal').classList.add('hidden');
                             }
                         })
                         .catch(error => {
-                            alert("Network error reaching M-Pesa.");
+                            alert("Network error reaching M-Pesa API.");
                             document.getElementById('processingModal').classList.add('hidden');
                         });
                     } else {
-                        alert("Error saving order to database: " + orderData.message);
+                        alert("Error saving order: " + orderData.message);
                         document.getElementById('processingModal').classList.add('hidden');
                     }
                 })
                 .catch(error => {
-                    alert("Could not connect to actions/orders_action.php.");
+                    alert("Could not connect to order processing server.");
                     document.getElementById('processingModal').classList.add('hidden');
                 });
 
