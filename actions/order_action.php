@@ -9,27 +9,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $phone = trim($_POST['phone']);
     $total = (float)$_POST['total'];
     
+    // Get the payment method sent from the frontend (defaults to M-Pesa)
+    $payment_method = isset($_POST['payment_method']) ? $_POST['payment_method'] : 'M-Pesa';
+    $display_payment = ($payment_method === 'card') ? 'Card' : 'M-Pesa';
+
     // Generate the Receipt Number (e.g., ECK-8X9B2A)
     $receipt_no = "ECK-" . strtoupper(substr(md5(uniqid()), 0, 6));
 
     try {
         // 1. Insert into the 'orders' table
-        $stmt = $pdo->prepare("INSERT INTO orders (receipt_no, customer_name, customer_phone, total_amount, order_status) VALUES (?, ?, ?, ?, 'Pending')");
-        $stmt->execute([$receipt_no, $name, $phone, $total]);
+        // ADDED: payment_method column
+        $stmt = $pdo->prepare("INSERT INTO orders (receipt_no, customer_name, customer_phone, total_amount, payment_method, order_status) VALUES (?, ?, ?, ?, ?, 'Pending')");
+        $stmt->execute([$receipt_no, $name, $phone, $total, $display_payment]);
         $order_id = $pdo->lastInsertId();
 
         // 2. Insert items into 'order_items'
         if (isset($_SESSION['cart'])) {
             foreach ($_SESSION['cart'] as $item) {
-                $p_stmt = $pdo->prepare("SELECT selling_price FROM products WHERE id = ?");
-                $p_stmt->execute([$item['id']]);
-                $product = $p_stmt->fetch(PDO::FETCH_ASSOC);
                 
-                $price = ($item['custom_price'] > 0) ? $item['custom_price'] : $product['selling_price'];
+                // Use the price from the session (fixes the custom_price warning)
+                $price = isset($item['price']) ? (float)$item['price'] : 0;
+                $qty = (int)$item['qty'];
+                $spec = isset($item['spec']) ? $item['spec'] : 'Standard';
 
-                // Using 'qty' and 'price' based on your order_action.php structure
-                $i_stmt = $pdo->prepare("INSERT INTO order_items (order_id, product_id, quantity, price) VALUES (?, ?, ?, ?)");
-                $i_stmt->execute([$order_id, $item['id'], $item['qty'], $price]);
+                // ADDED: spec column so it prints on the receipt
+                $i_stmt = $pdo->prepare("INSERT INTO order_items (order_id, product_id, spec, quantity, price) VALUES (?, ?, ?, ?, ?)");
+                $i_stmt->execute([$order_id, $item['id'], $spec, $qty, $price]);
             }
         }
 
