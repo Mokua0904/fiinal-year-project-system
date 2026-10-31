@@ -11,12 +11,34 @@ $categories = $cat_stmt->fetchAll(PDO::FETCH_COLUMN);
 
 // 3. Fetch products based on the selected category
 if ($selected_category === 'All') {
+    // 🛠️ FIX: Removed 'variations' as it's not in this table
     $stmt = $pdo->query("SELECT id, product_name, description, specs, category, image, selling_price, stock_quantity FROM products WHERE stock_quantity > 0");
 } else {
     $stmt = $pdo->prepare("SELECT id, product_name, description, specs, category, image, selling_price, stock_quantity FROM products WHERE stock_quantity > 0 AND category = ?");
     $stmt->execute([$selected_category]);
 }
 $products = $stmt->fetchAll();
+
+// 🛠️ NEW: Fetch all variants and attach them to their respective products
+foreach ($products as &$product) {
+    $stmt_var = $pdo->prepare("SELECT id, spec_name, selling_price, stock_quantity FROM product_variants WHERE product_id = ? AND stock_quantity > 0");
+    $stmt_var->execute([$product['id']]);
+    $variants = $stmt_var->fetchAll(PDO::FETCH_ASSOC);
+    
+    // Add the variants array to the product array
+    $product['variants'] = $variants;
+    
+    // If variants exist, find the lowest price to display on the card
+    if (!empty($variants)) {
+        $prices = array_column($variants, 'selling_price');
+        $product['display_price'] = min($prices);
+        $product['has_variants'] = true;
+    } else {
+        $product['display_price'] = $product['selling_price'];
+        $product['has_variants'] = false;
+    }
+}
+unset($product); // break the reference
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -28,20 +50,14 @@ $products = $stmt->fetchAll();
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
     <style>
         body { font-family: 'Inter', sans-serif; }
-        
-        /* Cart Animations */
         .cart-panel { transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1); }
         .cart-open { transform: translateX(0); }
         .cart-closed { transform: translateX(100%); }
         .overlay { transition: opacity 0.4s ease-in-out; }
-        
-        /* Product Card Hover */
         .product-card { transition: all 0.3s ease; }
         .product-card:hover { transform: translateY(-8px); box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1); }
         .product-card:hover img { transform: scale(1.08); }
         .product-card img { transition: transform 0.5s ease; }
-
-        /* Spec Button Styling */
         .spec-btn {
             border: 2px solid #e5e7eb;
             background-color: white;
@@ -57,8 +73,6 @@ $products = $stmt->fetchAll();
             font-weight: bold;
             box-shadow: 0 0 0 2px #f97316;
         }
-
-        /* Bounce animation for the cart icon */
         @keyframes bounce-cart {
             0%, 100% { transform: scale(1); }
             50% { transform: scale(1.3); }
@@ -129,9 +143,12 @@ $products = $stmt->fetchAll();
                 </div>
             <?php else: ?>
                 <?php foreach($products as $product): ?>
+                    <!-- 🛠️ Pass the FULL product array (including variants) to JS -->
                     <div class="product-card bg-white rounded-2xl border border-gray-100 p-6 flex flex-col cursor-pointer" onclick='openProductModal(<?= htmlspecialchars(json_encode($product), ENT_QUOTES, "UTF-8") ?>)'>
-                        <div class="w-full h-48 mb-6 rounded-xl bg-gray-50 flex items-center justify-center overflow-hidden">
+                        <div class="w-full h-48 mb-6 rounded-xl bg-gray-50 flex items-center justify-center overflow-hidden relative">
                             <img src="assets/images/products/<?= htmlspecialchars($product['image'] ?? 'default.png') ?>" class="w-full h-full object-contain p-4">
+                            
+                            s
                         </div>
                         
                         <span class="text-[10px] font-bold uppercase tracking-wider text-green-600 bg-green-50 px-2 py-1 rounded w-max mb-2">In Stock</span>
@@ -139,7 +156,10 @@ $products = $stmt->fetchAll();
                         <h3 class="font-bold text-gray-800 text-lg mb-2 leading-tight"><?= htmlspecialchars($product['product_name']) ?></h3>
                         
                         <div class="mt-auto flex items-center justify-between">
-                            <p class="text-xl font-extrabold text-gray-900">Ksh <?= number_format($product['selling_price'], 0) ?></p>
+                            <!-- 🛠️ Show "From Ksh X" if variants exist -->
+                            <p class="text-xl font-extrabold text-gray-900">
+                                <?= $product['has_variants'] ? 'From ' : '' ?>Ksh <?= number_format($product['display_price'], 0) ?>
+                            </p>
                             <button class="bg-[#2D3748] hover:bg-black text-white w-10 h-10 rounded-full flex items-center justify-center transition">
                                 <i class="fas fa-plus"></i>
                             </button>
@@ -227,9 +247,7 @@ $products = $stmt->fetchAll();
         function animateCartIcon() {
             const icon = document.getElementById('cart-icon');
             icon.classList.add('cart-bounce');
-            setTimeout(() => {
-                icon.classList.remove('cart-bounce');
-            }, 400);
+            setTimeout(() => { icon.classList.remove('cart-bounce'); }, 400);
         }
 
         function openProductModal(product) {
@@ -253,35 +271,29 @@ $products = $stmt->fetchAll();
             const hiddenInput = document.getElementById('selected-spec');
             specsContainer.innerHTML = ''; 
 
-            parsedVariations = [];
+            // 🛠️ FIX: Read the variants array we attached in PHP
+            parsedVariations = product.variants || [];
 
-            if (product.variations && product.variations.trim() !== '') {
-                try { parsedVariations = JSON.parse(product.variations); } catch (e) {}
-            } 
-            
-            if (parsedVariations.length === 0 && product.specs && product.specs.trim() !== '') {
-                let specsArray = product.specs.split(',').map(s => s.trim()).filter(s => s !== '');
-                parsedVariations = specsArray.map(s => ({ name: s, price: currentProductBasePrice }));
-            }
-
+            // Fallback if no variants exist
             if (parsedVariations.length === 0) {
-                parsedVariations = [{ name: 'Standard Edition', price: currentProductBasePrice }];
+                parsedVariations = [{ spec_name: 'Standard Edition', selling_price: currentProductBasePrice }];
             }
 
-            document.getElementById('modal-price').innerText = 'Ksh ' + parsedVariations[0].price.toLocaleString(undefined, {minimumFractionDigits: 2});
-            hiddenInput.value = parsedVariations[0].name;
+            document.getElementById('modal-price').innerText = 'Ksh ' + parseFloat(parsedVariations[0].selling_price).toLocaleString(undefined, {minimumFractionDigits: 2});
+            hiddenInput.value = parsedVariations[0].spec_name;
 
             parsedVariations.forEach((variation, index) => {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = `spec-btn px-4 py-2 rounded-lg text-sm ${index === 0 ? 'active' : ''}`;
-                btn.innerText = variation.name;
+                btn.innerText = variation.spec_name; // e.g. "256GB Black"
                 
                 btn.onclick = function() {
                     document.querySelectorAll('.spec-btn').forEach(b => b.classList.remove('active'));
                     this.classList.add('active');
-                    hiddenInput.value = variation.name;
-                    document.getElementById('modal-price').innerText = 'Ksh ' + variation.price.toLocaleString(undefined, {minimumFractionDigits: 2});
+                    hiddenInput.value = variation.spec_name;
+                    // Update the price to the specific variant price
+                    document.getElementById('modal-price').innerText = 'Ksh ' + parseFloat(variation.selling_price).toLocaleString(undefined, {minimumFractionDigits: 2});
                 };
 
                 specsContainer.appendChild(btn);
@@ -307,9 +319,9 @@ $products = $stmt->fetchAll();
             const qty = parseInt(document.getElementById('modal-qty').value);
             const selectedSpec = document.getElementById('selected-spec').value;
             
-            const selectedVariation = parsedVariations.find(v => v.name === selectedSpec);
-            let finalPrice = selectedVariation ? selectedVariation.price : currentProductBasePrice;
-            finalPrice = parseFloat(finalPrice.toString().replace(/,/g, ''));
+            // Find the selected variation to get the exact price
+            const selectedVariation = parsedVariations.find(v => v.spec_name === selectedSpec);
+            let finalPrice = selectedVariation ? selectedVariation.selling_price : currentProductBasePrice;
 
             const addBtn = document.getElementById('add-to-cart-btn');
             const btnIcon = document.getElementById('btn-icon');
@@ -340,7 +352,7 @@ $products = $stmt->fetchAll();
                     
                     if(data.success) {
                         cartData = data.cart;
-                        renderCart(); // This will no longer crash
+                        renderCart(); 
                         
                         addBtn.className = 'w-full bg-green-600 text-white font-bold py-3 rounded-xl shadow-lg flex justify-center items-center text-lg cursor-default';
                         btnIcon.className = 'fas fa-check-circle mr-2';
@@ -348,9 +360,7 @@ $products = $stmt->fetchAll();
                         
                         animateCartIcon();
 
-                        setTimeout(() => {
-                            closeProductModal();
-                        }, 1500);
+                        setTimeout(() => { closeProductModal(); }, 1500);
                     } else {
                         alert("Error: " + data.error);
                         addBtn.disabled = false;
@@ -392,12 +402,10 @@ $products = $stmt->fetchAll();
             });
         }
 
-        // FIXED FUNCTION
         function renderCart() {
             const cartContainer = document.getElementById('cart-items');
             const checkoutBtn = document.getElementById('checkout-btn');
             
-            // Declare variables at the top so they are ALWAYS available
             let totalItems = 0;
             let totalPrice = 0;
             
@@ -410,8 +418,6 @@ $products = $stmt->fetchAll();
                 
                 cartData.forEach(item => {
                     totalItems += item.qty;
-                    
-                    // Because we fixed cart_ajax.php, item.subtotal is now a clean number
                     let itemSubtotal = parseFloat(item.subtotal);
                     totalPrice += itemSubtotal;
                     
@@ -435,7 +441,6 @@ $products = $stmt->fetchAll();
                 document.getElementById('nav-cart-count').innerText = totalItems;
             }
             
-            // This line will now work perfectly every time
             document.getElementById('cart-total').innerText = 'Ksh ' + totalPrice.toLocaleString(undefined, {minimumFractionDigits: 2});
         }
     </script>
