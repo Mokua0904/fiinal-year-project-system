@@ -3,9 +3,18 @@
 require_once '../includes/auth_check.php';
 require_once '../config/database.php';
 
-// Fetch products for the grid
-$stmt = $pdo->query("SELECT id, product_name, description, specs, image, selling_price, stock_quantity FROM products WHERE stock_quantity > 0");
+// 1. Fetch products that have stock
+$stmt = $pdo->query("SELECT id, product_name, description, image, selling_price, stock_quantity FROM products WHERE stock_quantity > 0");
 $products = $stmt->fetchAll();
+
+// 2. Fetch ALL variants and group them by product_id so we can pass them to JS
+$stmt = $pdo->query("SELECT * FROM product_variants WHERE stock_quantity > 0");
+$variants_raw = $stmt->fetchAll();
+
+$variants_by_product = [];
+foreach ($variants_raw as $v) {
+    $variants_by_product[$v['product_id']][] = $v;
+}
 
 // Check if we are processing an online order
 $online_order_id = isset($_GET['online_order_id']) ? (int)$_GET['online_order_id'] : 0;
@@ -18,7 +27,6 @@ if ($online_order_id > 0) {
                 oi.product_id, 
                 oi.quantity AS quantity, 
                 p.product_name, 
-                p.specs, 
                 p.image, 
                 p.selling_price, 
                 p.stock_quantity 
@@ -57,9 +65,13 @@ require_once '../includes/sidebar.php';
         <div class="flex-1 overflow-y-auto pr-2 pb-4 custom-scrollbar">
             <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4" id="product-grid">
                 <?php foreach($products as $product): ?>
+                    <!-- 🛠️ Pass both the product AND its variants to the click handler -->
                     <div class="product-card bg-[#242B38] rounded-xl p-3 cursor-pointer border-2 border-transparent hover:border-orange-500 hover:bg-[#2D3748] transition-all shadow-md flex flex-col group relative"
                          data-name="<?= strtolower(htmlspecialchars($product['product_name'])) ?>"
-                         onclick='addToCart(<?= htmlspecialchars(json_encode($product), ENT_QUOTES, "UTF-8") ?>)'>
+                         onclick='handleProductClick(
+                             <?= htmlspecialchars(json_encode($product), ENT_QUOTES, "UTF-8") ?>, 
+                             <?= htmlspecialchars(json_encode($variants_by_product[$product['id']] ?? []), ENT_QUOTES, "UTF-8") ?>
+                         )'>
                         
                         <div class="w-full h-28 mb-3 overflow-hidden rounded-lg bg-[#1A1F2B] flex items-center justify-center relative">
                             <img src="../assets/images/products/<?= htmlspecialchars($product['image'] ?? 'default.png') ?>" class="w-full h-full object-contain p-2 group-hover:scale-105 transition-transform">
@@ -129,6 +141,37 @@ require_once '../includes/sidebar.php';
     </div>
 </div>
 
+<!-- 🛠️ SPECIFICATION SELECTION MODAL -->
+<div id="specModal" class="fixed inset-0 z-[60] hidden items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col">
+        <!-- Header -->
+        <div class="flex justify-between items-center p-5 border-b border-gray-100 bg-gray-50">
+            <div>
+                <h3 class="font-bold text-lg text-gray-900" id="spec-modal-name">Product Name</h3>
+                <p class="text-sm text-orange-500 font-bold" id="spec-modal-price">Select an option</p>
+            </div>
+            <button onclick="closeSpecModal()" class="text-gray-400 hover:text-gray-700 bg-white p-2 rounded-full shadow-sm">
+                <i class="fas fa-times text-xl"></i>
+            </button>
+        </div>
+        
+        <!-- Options -->
+        <div class="p-6">
+            <p class="text-sm font-bold text-gray-700 mb-3">Select Specification:</p>
+            <div class="grid grid-cols-2 gap-2" id="spec-options-container">
+                <!-- Options populated by JS -->
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="p-5 border-t border-gray-100 bg-gray-50 flex justify-end">
+            <button onclick="confirmAddToCart()" id="spec-confirm-btn" class="bg-orange-500 hover:bg-orange-600 text-white font-bold py-2.5 px-6 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed w-full" disabled>
+                Add to Cart
+            </button>
+        </div>
+    </div>
+</div>
+
 <!-- CASH PAYMENT MODAL -->
 <div id="cashModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm">
     <div class="bg-white rounded-2xl p-6 w-96 shadow-2xl">
@@ -176,6 +219,11 @@ require_once '../includes/sidebar.php';
     let currentPaymentMethod = 'Cash';
     let saleTotal = 0;
 
+    // Spec Modal State
+    let currentProductForSpec = null;
+    let currentVariants = [];
+    let selectedVariantId = null;
+
     function filterProducts() {
         const searchTerm = document.getElementById('pos-search').value.toLowerCase();
         document.querySelectorAll('.product-card').forEach(card => {
@@ -184,19 +232,91 @@ require_once '../includes/sidebar.php';
         });
     }
 
-    function addToCart(product) {
-        let existingItem = cart.find(item => item.id === product.id);
-        if (existingItem) {
-            if (existingItem.qty < product.stock_quantity) existingItem.qty += 1;
-            else alert("Max stock reached!");
+    // 🛠️ Handle click with variant check
+    function handleProductClick(product, variants) {
+        if (variants && variants.length > 0) {
+            // Open Spec Modal
+            currentProductForSpec = product;
+            currentVariants = variants;
+            selectedVariantId = null;
+            
+            document.getElementById('spec-modal-name').innerText = product.product_name;
+            document.getElementById('spec-modal-price').innerText = "Select an option";
+            
+            const container = document.getElementById('spec-options-container');
+            container.innerHTML = '';
+            
+            variants.forEach(variant => {
+                const btn = document.createElement('button');
+                btn.className = 'px-3 py-2 border-2 border-gray-200 rounded-lg text-gray-700 font-medium hover:border-orange-500 transition-colors flex flex-col items-center justify-center text-center';
+                btn.innerHTML = `
+                    <span class="font-bold text-sm">${variant.spec_name}</span>
+                    <span class="text-xs text-orange-500">Ksh ${parseFloat(variant.selling_price).toLocaleString()}</span>
+                `;
+                
+                btn.onclick = () => {
+                    container.querySelectorAll('button').forEach(b => {
+                        b.classList.remove('bg-orange-50', 'border-orange-500', 'text-orange-700');
+                        b.classList.add('border-gray-200', 'text-gray-700');
+                    });
+                    btn.classList.remove('border-gray-200', 'text-gray-700');
+                    btn.classList.add('bg-orange-50', 'border-orange-500', 'text-orange-700');
+                    
+                    selectedVariantId = variant.id;
+                    document.getElementById('spec-modal-price').innerText = `Ksh ${parseFloat(variant.selling_price).toLocaleString()}`;
+                    document.getElementById('spec-confirm-btn').disabled = false;
+                };
+                container.appendChild(btn);
+            });
+
+            document.getElementById('spec-confirm-btn').disabled = true;
+            document.getElementById('specModal').classList.remove('hidden');
+            document.getElementById('specModal').classList.add('flex');
+
         } else {
-            cart.push({ id: product.id, name: product.product_name, specs: product.specs, price: parseFloat(product.selling_price), qty: 1, maxStock: parseInt(product.stock_quantity) });
+            // No specs, add directly
+            addToCart(product, "Standard", product.selling_price, product.stock_quantity, null);
+        }
+    }
+
+    function closeSpecModal() {
+        document.getElementById('specModal').classList.add('hidden');
+        document.getElementById('specModal').classList.remove('flex');
+        currentProductForSpec = null;
+        selectedVariantId = null;
+    }
+
+    function confirmAddToCart() {
+        if (currentProductForSpec && selectedVariantId) {
+            const variant = currentVariants.find(v => v.id === selectedVariantId);
+            addToCart(currentProductForSpec, variant.spec_name, variant.selling_price, variant.stock_quantity, variant.id);
+            closeSpecModal();
+        }
+    }
+
+    // 🛠️ Modified addToCart to accept the specific price and stock
+    function addToCart(product, specName, price, maxStock, variantId) {
+        let existingItem = cart.find(item => item.id === product.id && item.variant_id === variantId);
+        
+        if (existingItem) {
+            if (existingItem.qty < maxStock) existingItem.qty += 1;
+            else alert("Max stock reached for this specification!");
+        } else {
+            cart.push({ 
+                id: product.id, 
+                variant_id: variantId, // Important for updating database stock
+                name: product.product_name, 
+                specs: specName, 
+                price: parseFloat(price), 
+                qty: 1, 
+                maxStock: parseInt(maxStock) 
+            });
         }
         updateCartUI();
     }
 
-    function changeQty(id, newQty) {
-        let item = cart.find(i => i.id === id);
+    function changeQty(id, variantId, newQty) {
+        let item = cart.find(i => i.id === id && i.variant_id === variantId);
         if (item) {
             let val = parseInt(newQty);
             item.qty = isNaN(val) || val < 1 ? 1 : Math.min(val, item.maxStock);
@@ -204,8 +324,8 @@ require_once '../includes/sidebar.php';
         updateCartUI();
     }
 
-    function removeFromCart(id) {
-        cart = cart.filter(item => item.id !== id);
+    function removeFromCart(id, variantId) {
+        cart = cart.filter(item => !(item.id === id && item.variant_id === variantId));
         updateCartUI();
     }
 
@@ -227,7 +347,7 @@ require_once '../includes/sidebar.php';
             total += itemTotal;
             totalItems += item.qty;
             
-            let specsBadge = item.specs ? `<span class="inline-block mt-1 text-[10px] bg-gray-700 text-gray-300 px-1.5 py-0.5 rounded border border-gray-600 truncate max-w-[120px]"><i class="fas fa-microchip mr-1"></i>${item.specs}</span>` : '';
+            let specsBadge = item.specs !== 'Standard' ? `<span class="inline-block mt-1 text-[10px] bg-gray-700 text-orange-300 px-1.5 py-0.5 rounded border border-gray-600 truncate max-w-[120px]"><i class="fas fa-tag mr-1"></i>${item.specs}</span>` : '';
 
             cartContainer.innerHTML += `
                 <tr class="group hover:bg-[#2D3748] transition flex-wrap">
@@ -238,14 +358,14 @@ require_once '../includes/sidebar.php';
                     </td>
                     <td class="py-2 px-1 text-center w-full block sm:table-cell sm:w-1/3">
                         <div class="flex items-center justify-center bg-gray-700 rounded-lg overflow-hidden border border-gray-600 w-32 mx-auto">
-                            <button onclick="changeQty(${item.id}, ${item.qty - 1})" class="px-3 py-2 text-gray-300 hover:bg-gray-600"><i class="fas fa-minus text-xs"></i></button>
-                            <input type="number" value="${item.qty}" min="1" max="${item.maxStock}" onchange="changeQty(${item.id}, this.value)" class="w-12 bg-transparent text-center font-bold text-white outline-none text-lg appearance-none">
-                            <button onclick="changeQty(${item.id}, ${item.qty + 1})" class="px-3 py-2 text-gray-300 hover:bg-gray-600"><i class="fas fa-plus text-xs"></i></button>
+                            <button onclick="changeQty(${item.id}, ${item.variant_id}, ${item.qty - 1})" class="px-3 py-2 text-gray-300 hover:bg-gray-600"><i class="fas fa-minus text-xs"></i></button>
+                            <input type="number" value="${item.qty}" min="1" max="${item.maxStock}" onchange="changeQty(${item.id}, ${item.variant_id}, this.value)" class="w-12 bg-transparent text-center font-bold text-white outline-none text-lg appearance-none">
+                            <button onclick="changeQty(${item.id}, ${item.variant_id}, ${item.qty + 1})" class="px-3 py-2 text-gray-300 hover:bg-gray-600"><i class="fas fa-plus text-xs"></i></button>
                         </div>
                     </td>
                     <td class="py-3 px-1 text-right font-bold text-white w-full block sm:table-cell sm:w-1/6">${itemTotal.toLocaleString()}</td>
                     <td class="py-3 pr-2 text-center w-full block sm:table-cell sm:w-1/12">
-                        <button onclick="removeFromCart(${item.id})" class="text-red-400 hover:text-red-300 p-1"><i class="fas fa-trash-alt"></i></button>
+                        <button onclick="removeFromCart(${item.id}, ${item.variant_id})" class="text-red-400 hover:text-red-300 p-1"><i class="fas fa-trash-alt"></i></button>
                     </td>
                 </tr>
             `;
@@ -272,12 +392,6 @@ require_once '../includes/sidebar.php';
     function processCheckout() {
         if (cart.length === 0) return alert("Cart is empty!");
         
-        // THE FIX: If this is an online order, skip payment modals entirely
-        if (typeof onlineOrderId !== 'undefined' && onlineOrderId > 0) {
-            completeSale('Online Pickup'); 
-            return; 
-        }
-
         saleTotal = parseFloat(document.getElementById('cart-total').innerText.replace(/[^0-9.-]+/g,""));
 
         if (currentPaymentMethod === 'Cash') {
@@ -366,7 +480,7 @@ require_once '../includes/sidebar.php';
         document.getElementById('stk-btn').disabled = false;
     }
 
-    // --- COMPLETE SALE FUNCTION ---
+    // --- COMPLETE SALE ---
     function completeSale(method) {
         const btn = document.getElementById('checkout-btn');
         btn.disabled = true;
@@ -385,21 +499,18 @@ require_once '../includes/sidebar.php';
         .then(data => {
             if (data.success) {
                 
-                // If this was an online order, mark it as collected
                 if (typeof onlineOrderId !== 'undefined' && onlineOrderId > 0) {
                     
-                    fetch('../actions/mark_order_collected.php', { 
+                    fetch('../actions/mark_order_collected.php', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ order_id: onlineOrderId })
                     })
                     .then(() => {
-                        // Redirect straight to the receipt
                         window.location.href = `pos_receipt.php?receipt=${data.receipt_no}`;
                     });
                     
                 } else {
-                    // Normal POS sale redirect
                     window.location.href = `pos_receipt.php?receipt=${data.receipt_no}`;
                 }
                 
@@ -426,15 +537,16 @@ require_once '../includes/sidebar.php';
                 cart.push({
                     id: item.product_id,
                     name: item.product_name,
-                    specs: item.specs,
+                    specs: "Standard",
                     price: parseFloat(item.selling_price),
                     qty: parseInt(item.quantity),
-                    maxStock: parseInt(item.stock_quantity)
+                    maxStock: parseInt(item.stock_quantity),
+                    variant_id: null // Online orders don't have variant IDs yet
                 });
             }
         });
         updateCartUI();
-        alert("Online order loaded into POS. Please click Complete Sale.");
+        alert("Online order loaded into POS. Please select payment method.");
     } else {
         updateCartUI();
     }
