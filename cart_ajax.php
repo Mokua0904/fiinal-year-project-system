@@ -22,17 +22,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $spec = isset($_POST['spec']) ? trim($_POST['spec']) : 'Standard';
         $custom_price = isset($_POST['custom_price']) ? (float)$_POST['custom_price'] : 0;
 
-        $cart_key = $id . '_' . md5($spec);
+        // Fetch product name from DB to save in session
+        $stmt = $pdo->prepare("SELECT product_name, selling_price FROM products WHERE id = ?");
+        $stmt->execute([$id]);
+        $product = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if (isset($_SESSION['cart'][$cart_key])) {
-            $_SESSION['cart'][$cart_key]['qty'] += $qty;
-        } else {
-            $_SESSION['cart'][$cart_key] = [
-                'id' => $id,
-                'qty' => $qty,
-                'spec' => $spec,
-                'custom_price' => $custom_price
-            ];
+        if ($product) {
+            // Determine the final price (use custom if provided, else fallback to base)
+            $final_price = ($custom_price > 0) ? $custom_price : $product['selling_price'];
+            $subtotal = $final_price * $qty;
+            
+            $cart_key = $id . '_' . md5($spec);
+
+            if (isset($_SESSION['cart'][$cart_key])) {
+                // If item already in cart, increase quantity and update subtotal
+                $_SESSION['cart'][$cart_key]['qty'] += $qty;
+                $_SESSION['cart'][$cart_key]['subtotal'] = $_SESSION['cart'][$cart_key]['price'] * $_SESSION['cart'][$cart_key]['qty'];
+            } else {
+                // Save ALL details to the session so checkout.php can read them
+                $_SESSION['cart'][$cart_key] = [
+                    'id' => $id,
+                    'name' => $product['product_name'], // Saving name!
+                    'qty' => $qty,
+                    'spec' => $spec,
+                    'price' => $final_price,
+                    'subtotal' => $subtotal             // Saving subtotal!
+                ];
+            }
         }
     }
 
@@ -44,39 +60,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // 3. BUILD RESPONSE
+    // 3. BUILD RESPONSE (For the Sidebar Cart UI)
     $cart_items = [];
     $total_price = 0;
     $total_count = 0;
 
     foreach ($_SESSION['cart'] as $key => $item) {
-        $stmt = $pdo->prepare("SELECT product_name, selling_price FROM products WHERE id = ?");
-        $stmt->execute([$item['id']]);
-        $product = $stmt->fetch(PDO::FETCH_ASSOC);
+        // No need to query the database again! We saved everything in the session.
+        $total_price += $item['subtotal'];
+        $total_count += $item['qty'];
 
-        if ($product) {
-            $price = ($item['custom_price'] > 0) ? $item['custom_price'] : $product['selling_price'];
-            $subtotal = $price * $item['qty'];
-            
-            $total_price += $subtotal;
-            $total_count += $item['qty'];
-
-            $cart_items[] = [
-                'key' => $key,
-                'name' => $product['product_name'],
-                'price' => (float)$price,        // Sending raw numbers to JS
-                'qty' => $item['qty'],
-                'spec' => $item['spec'],
-                'subtotal' => (float)$subtotal   // Sending raw numbers to JS
-            ];
-        }
+        $cart_items[] = [
+            'key' => $key,
+            'name' => $item['name'],
+            'price' => (float)$item['price'],
+            'qty' => $item['qty'],
+            'spec' => $item['spec'],
+            'subtotal' => (float)$item['subtotal']
+        ];
     }
 
     echo json_encode([
         'success' => true, 
         'cart' => $cart_items, 
         'count' => $total_count,
-        'total_price' => (float)$total_price // Added total_price
+        'total_price' => (float)$total_price 
     ]);
     exit;
 }
