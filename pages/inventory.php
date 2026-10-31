@@ -119,9 +119,11 @@ require_once '../includes/sidebar.php';
             </button>
         </div>
         
-        <form action="../actions/product_action.php" method="POST" enctype="multipart/form-data" class="p-6 overflow-y-auto custom-scrollbar">
+        <form id="productForm" action="../actions/product_action.php" method="POST" enctype="multipart/form-data" class="p-6 overflow-y-auto custom-scrollbar">
             <input type="hidden" name="action" id="formAction" value="add">
             <input type="hidden" name="id" id="productId" value="">
+            <!-- 🛠️ ADDED THIS HIDDEN INPUT FOR VARIANTS -->
+            <input type="hidden" name="variants_json" id="variants_json" value="[]">
 
             <div class="mb-4">
                 <label class="block text-sm font-medium text-gray-300 mb-1">Product Name *</label>
@@ -172,6 +174,17 @@ require_once '../includes/sidebar.php';
                 <input type="text" name="serial_number" id="serial_number" placeholder="e.g. SN-IPHONE-001" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500">
             </div>
 
+            <!-- 🛠️ ADDED THIS SECTION FOR DYNAMIC VARIANTS -->
+            <div class="bg-[#1A1F2B] p-4 rounded-xl border border-gray-600 mb-6">
+                <div class="flex justify-between items-center mb-3">
+                    <h4 class="text-sm font-bold text-orange-400">Product Variants (Specific Prices & Stock)</h4>
+                    <button type="button" onclick="addVariantRow()" class="text-xs bg-orange-500 hover:bg-orange-600 text-white font-bold py-1.5 px-3 rounded transition">
+                        <i class="fas fa-plus mr-1"></i> Add Variant
+                    </button>
+                </div>
+                <div class="space-y-2" id="variants-container"></div>
+            </div>
+
             <div class="grid grid-cols-2 gap-4 mb-4">
                 <div>
                     <label class="block text-sm font-medium text-gray-300 mb-1">Cost Price *</label>
@@ -220,6 +233,7 @@ require_once '../includes/sidebar.php';
         document.getElementById('selling_price').value = '';
         document.getElementById('stock_quantity').value = '';
         document.getElementById('min_stock_level').value = '5';
+        document.getElementById('variants-container').innerHTML = '';
         modal.classList.remove('hidden');
         modal.classList.add('flex');
     }
@@ -244,9 +258,49 @@ require_once '../includes/sidebar.php';
         document.getElementById('selling_price').value = product.selling_price;
         document.getElementById('stock_quantity').value = product.stock_quantity;
         document.getElementById('min_stock_level').value = product.min_stock_level;
+        
+        document.getElementById('variants-container').innerHTML = '';
+        
         modal.classList.remove('hidden');
         modal.classList.add('flex');
     }
+
+    // 🛠️ ADDED THIS FUNCTION TO HANDLE VARIANT ROWS
+    function addVariantRow(specName = '', price = '', stock = '') {
+        const container = document.getElementById('variants-container');
+        const row = document.createElement('div');
+        row.className = 'flex gap-2 items-center variant-row';
+        
+        row.innerHTML = `
+            <input type="text" placeholder="Spec (e.g. 256GB Black)" value="${specName}" class="variant-spec w-1/2 bg-[#242B38] border border-gray-600 text-white rounded p-2 text-sm focus:border-orange-500 outline-none" required>
+            <input type="number" placeholder="Price (Ksh)" value="${price}" class="variant-price w-1/4 bg-[#242B38] border border-gray-600 text-white rounded p-2 text-sm focus:border-orange-500 outline-none" required>
+            <input type="number" placeholder="Stock" value="${stock}" class="variant-stock w-1/4 bg-[#242B38] border border-gray-600 text-white rounded p-2 text-sm focus:border-orange-500 outline-none" required>
+            <button type="button" onclick="this.parentElement.remove()" class="text-red-400 hover:text-red-300 px-2"><i class="fas fa-times"></i></button>
+        `;
+        container.appendChild(row);
+    }
+
+    // 🛠️ ADDED THIS LISTENER TO PACK VARIANTS BEFORE SUBMIT
+    document.getElementById('productForm').addEventListener('submit', function(e) {
+        const rows = document.querySelectorAll('.variant-row');
+        const variants = [];
+        
+        rows.forEach(row => {
+            const spec = row.querySelector('.variant-spec').value;
+            const price = row.querySelector('.variant-price').value;
+            const stock = row.querySelector('.variant-stock').value;
+            
+            if(spec && price) {
+                variants.push({
+                    spec_name: spec,
+                    selling_price: parseFloat(price),
+                    stock_quantity: parseInt(stock) || 0
+                });
+            }
+        });
+
+        document.getElementById('variants_json').value = JSON.stringify(variants);
+    });
 
     function generateAIDescription() {
         const productName = document.getElementById('product_name').value;
