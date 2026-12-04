@@ -1,8 +1,5 @@
 <?php
 // actions/generate_description.php
-session_start();
-require_once '../config/database.php';
-
 header('Content-Type: application/json');
 
 // Get the JSON data sent from the fetch() call
@@ -14,12 +11,6 @@ if (empty($product_name)) {
     exit;
 }
 
-/* 
-=============================================================
- OPTION 1: LOCAL MOCK AI (FREE - Works immediately)
-=============================================================
- This creates a smart template based on keywords in the name.
-*/
 $name_lower = strtolower($product_name);
 $description = "";
 
@@ -39,49 +30,4 @@ echo json_encode([
     'description' => $description
 ]);
 exit;
-
-
-/* 
-=============================================================
- OPTION 2: REAL OPENAI API (Requires API Key)
-=============================================================
- If you want real AI (ChatGPT), delete everything above this 
- comment, uncomment the code below, and add your API key.
-*/
-
-/*
-$api_key = 'sk-YOUR_OPENAI_API_KEY_HERE'; // Replace with your actual key
-
-$prompt = "Write a professional, detailed e-commerce product description for a tech product named: '$product_name'. Include a short overview paragraph and a bulleted list of 4 key features. Do not include the price.";
-
-$post_data = [
-    "model" => "gpt-3.5-turbo",
-    "messages" => [
-        ["role" => "system", "content" => "You are a professional tech copywriter for an electronics store in Kenya."],
-        ["role" => "user", "content" => $prompt]
-    ],
-    "temperature" => 0.7
-];
-
-$ch = curl_init('https://api.openai.com/v1/chat/completions');
-curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-curl_setopt($ch, CURLOPT_POST, true);
-curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($post_data));
-curl_setopt($ch, CURLOPT_HTTPHEADER, [
-    'Content-Type: application/json',
-    'Authorization: Bearer ' . $api_key
-]);
-
-$response = curl_exec($ch);
-$http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-curl_close($ch);
-
-if ($http_code === 200) {
-    $result = json_decode($response, true);
-    $generated_text = $result['choices'][0]['message']['content'];
-    echo json_encode(['success' => true, 'description' => trim($generated_text)]);
-} else {
-    echo json_encode(['success' => false, 'error' => 'OpenAI API Error. Check your API key.']);
-}
-*/
 ?>

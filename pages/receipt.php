@@ -80,7 +80,7 @@ $items = $stmt_items->fetchAll();
         <h2>ECKOSE TECHS</h2>
         <p>Nairobi CBD / Lamu Branch</p>
         <p>Tel: +254 700 000000</p>
-        <p>PIN: P000000000Z</p>
+        <p>PIN: P00000</p>
     </div>
 
     <div class="divider"></div>

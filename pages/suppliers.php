@@ -1,107 +1,241 @@
 <?php
-// eckose_pos/pages/suppliers.php
 require_once '../includes/auth_check.php';
 require_once '../config/database.php';
 
-// Only Admins can manage suppliers
-if ($_SESSION['role'] !== 'Admin') {
-    header("Location: dashboard.php");
-    exit();
+if (($_SESSION['role'] ?? '') !== 'Admin') { 
+    header("Location: dashboard.php"); 
+    exit(); 
 }
 
-// Handle Search
-$search = isset($_GET['search']) ? trim($_GET['search']) : '';
-if ($search) {
-    $stmt = $pdo->prepare("SELECT * FROM suppliers WHERE supplier_name LIKE ? OR contact_person LIKE ? OR supplier_code LIKE ? ORDER BY id DESC");
-    $stmt->execute(["%$search%", "%$search%", "%$search%"]);
-} else {
-    $stmt = $pdo->query("SELECT * FROM suppliers ORDER BY id DESC");
+$action_msg = '';
+$error_msg = '';
+
+// --- 1. Handle Add / Edit Form Submission ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = $_POST['action'] ?? '';
+    $name = trim($_POST['supplier_name'] ?? '');
+    $code = trim($_POST['supplier_code'] ?? '');
+    $contact = trim($_POST['contact_person'] ?? '');
+    $phone = trim($_POST['phone'] ?? '');
+    $email = trim($_POST['email'] ?? '');
+    $address = trim($_POST['address'] ?? '');
+    $lead_time = (int)($_POST['lead_time'] ?? 0);
+    $status = $_POST['status'] ?? 'Active';
+
+    if ($action === 'add' && $name) {
+        try {
+            $stmt = $pdo->prepare("INSERT INTO suppliers (supplier_name, supplier_code, contact_person, phone, email, address, lead_time, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+            $stmt->execute([$name, $code, $contact, $phone, $email, $address, $lead_time, $status]);
+            $action_msg = "Supplier '$name' added successfully.";
+        } catch (PDOException $e) {
+            $error_msg = "Error adding supplier: " . $e->getMessage();
+        }
+    } elseif ($action === 'edit' && $name && isset($_POST['id'])) {
+        try {
+            $stmt = $pdo->prepare("UPDATE suppliers SET supplier_name=?, supplier_code=?, contact_person=?, phone=?, email=?, address=?, lead_time=?, status=? WHERE id=?");
+            $stmt->execute([$name, $code, $contact, $phone, $email, $address, $lead_time, $status, $_POST['id']]);
+            $action_msg = "Supplier '$name' updated successfully.";
+        } catch (PDOException $e) {
+            $error_msg = "Error updating supplier: " . $e->getMessage();
+        }
+    }
 }
+
+// --- 2. Fetch & Search ---
+$search = isset($_GET['search']) ? trim($_GET['search']) : '';
+$sql = "SELECT * FROM suppliers";
+$params = [];
+
+if ($search) {
+    $sql .= " WHERE supplier_name LIKE ? OR contact_person LIKE ? OR supplier_code LIKE ?";
+    $params = ["%$search%", "%$search%", "%$search%"];
+}
+$sql .= " ORDER BY supplier_name ASC"; // Changed to alphabetical for professionalism
+
+$stmt = $pdo->prepare($sql);
+$stmt->execute($params);
 $suppliers = $stmt->fetchAll();
+
+// --- 3. Calculate KPIs ---
+$total_suppliers = count($suppliers);
+$active_suppliers = 0;
+$inactive_suppliers = 0;
+foreach ($suppliers as $s) {
+    if (($s['status'] ?? 'Active') === 'Active') $active_suppliers++;
+    else $inactive_suppliers++;
+}
 
 require_once '../includes/header.php';
 require_once '../includes/sidebar.php';
 ?>
 
-<div class="bg-[#1A1F2B] min-h-screen p-8 rounded-2xl border border-gray-800 shadow-inner text-gray-200">
+<style>
+    /* Page Layout */
+    .sq-page-container { padding: 32px; max-width: 1400px; margin: 0 auto; }
 
-    <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 border-b border-gray-700 pb-4 gap-4">
+    /* Top Toolbar */
+    .toolbar-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; gap: 16px; flex-wrap: wrap; }
+    .toolbar-search { position: relative; display: flex; align-items: center; width: 320px; max-width: 100%; background: var(--sq-paper); border: 1px solid var(--sq-platinum); border-radius: 6px; transition: border-color 0.2s; }
+    .toolbar-search:focus-within { border-color: var(--sq-signal-blue); box-shadow: 0 0 0 3px rgba(0,106,255,0.1); }
+    .toolbar-search i { position: absolute; left: 14px; color: var(--sq-slate-gray); font-size: 14px; }
+    .toolbar-search input { padding: 12px 14px 12px 40px; border: none; background: transparent; width: 100%; outline: none; font-size: 14px; color: var(--sq-carbon); }
+
+    /* KPI Cards */
+    .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-bottom: 24px; }
+    .kpi-card { background: var(--sq-paper); padding: 24px; border-radius: 8px; border: 1px solid var(--sq-platinum); box-shadow: 0 1px 3px rgba(0,0,0,0.02); }
+    .kpi-label { font-size: 12px; font-weight: 600; color: var(--sq-slate-gray); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px; }
+    .kpi-value { font-size: 32px; font-weight: 600; color: var(--sq-carbon); font-family: var(--sq-font-display); line-height: 1; }
+
+    /* Professional Table */
+    .table-wrapper { background: var(--sq-paper); border: 1px solid var(--sq-platinum); border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.02); }
+    .sq-table { width: 100%; border-collapse: collapse; text-align: left; }
+    .sq-table th { background: #f8fafc; padding: 16px 24px; font-size: 12px; font-weight: 600; color: var(--sq-slate-gray); text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--sq-platinum); }
+    .sq-table td { padding: 16px 24px; border-bottom: 1px solid var(--sq-cloud); vertical-align: middle; font-size: 14px; color: var(--sq-carbon); }
+    .sq-table tbody tr:hover td { background-color: #f8fafc; }
+    .sq-table tbody tr:last-child td { border-bottom: none; }
+    
+    /* Column Specifics */
+    .company-cell { display: flex; flex-direction: column; gap: 4px; }
+    .company-name { font-weight: 600; font-size: 15px; color: var(--sq-carbon); }
+    .company-code { font-family: monospace; font-size: 12px; color: var(--sq-slate-gray); background: var(--sq-cloud); padding: 2px 6px; border-radius: 4px; display: inline-block; width: fit-content; }
+    .contact-cell { display: flex; flex-direction: column; gap: 4px; }
+    .contact-link { display: inline-flex; align-items: center; gap: 6px; color: var(--sq-slate-gray); text-decoration: none; font-size: 13px; }
+    .contact-link:hover { color: var(--sq-signal-blue); }
+    
+    /* Actions */
+    .action-btns { display: flex; justify-content: flex-end; gap: 8px; }
+
+    /* Modal Styles */
+    .sq-modal { position: fixed !important; inset: 0 !important; background: rgba(0,0,0,0.5) !important; backdrop-filter: blur(4px) !important; z-index: 99999 !important; display: none !important; align-items: center !important; justify-content: center !important; }
+    .sq-modal.is-open { display: flex !important; }
+    .sq-modal__panel { background: var(--sq-paper) !important; border-radius: 12px !important; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1) !important; display: flex !important; flex-direction: column !important; max-height: 92vh !important; width: 95% !important; max-width: 650px !important; margin: auto !important; }
+    .sq-modal__head { padding: 24px !important; border-bottom: 1px solid var(--sq-platinum) !important; display: flex !important; justify-content: space-between !important; align-items: center !important; }
+    .sq-modal__body { padding: 24px !important; overflow-y: auto !important; flex: 1 !important; }
+    .sq-modal__foot { padding: 16px 24px !important; border-top: 1px solid var(--sq-platinum) !important; background: #f8fafc !important; display: flex !important; justify-content: flex-end !important; gap: 12px !important; border-radius: 0 0 12px 12px !important; }
+
+    @media (max-width: 768px) {
+        .kpi-row { grid-template-columns: 1fr; }
+        .toolbar-row { flex-direction: column; align-items: stretch; }
+        .toolbar-search { width: 100%; }
+    }
+</style>
+
+<div class="sq-page-container">
+    
+    <!-- Header & Toolbar -->
+    <div class="sq-dash-head" style="margin-bottom: 24px;">
         <div>
-            <h2 class="text-2xl font-bold text-white">Supplier Management</h2>
-            <p class="text-gray-400">Manage vendors and procurement details.</p>
-        </div>
-        <div class="flex gap-3 w-full md:w-auto">
-            <form method="GET" class="relative flex-1 md:w-64">
-                <i class="fas fa-search absolute left-3 top-3 text-gray-500"></i>
-                <input type="text" name="search" value="<?= htmlspecialchars($search) ?>" placeholder="Search suppliers..." class="w-full bg-[#242B38] border border-gray-600 text-white pl-10 pr-4 py-2 rounded-lg focus:outline-none focus:border-orange-500">
-            </form>
-            <button onclick="openModal()" class="bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 px-4 rounded-lg shadow-lg transition flex items-center whitespace-nowrap">
-                <i class="fas fa-plus mr-2"></i> Add Supplier
-            </button>
+            <h1 class="sq-h1">Suppliers</h1>
+            <p class="sq-sub">Manage vendors, procurement details, and contact information.</p>
         </div>
     </div>
 
-    <?php if(isset($_GET['msg'])): ?>
-        <div class="bg-green-900 border-l-4 border-green-500 text-green-300 p-4 mb-6 rounded shadow-sm">
-            <?= htmlspecialchars($_GET['msg']) ?>
-        </div>
+    <!-- Alerts -->
+    <?php if ($action_msg): ?>
+        <div class="sq-alert sq-alert--success" style="margin-bottom: 24px;"><i class="fas fa-check-circle"></i> <?= htmlspecialchars($action_msg) ?></div>
     <?php endif; ?>
-    
-    <?php if(isset($_GET['error'])): ?>
-        <div class="bg-red-900 border-l-4 border-red-500 text-red-300 p-4 mb-6 rounded shadow-sm">
-            <?= htmlspecialchars($_GET['error']) ?>
-        </div>
+    <?php if ($error_msg): ?>
+        <div class="sq-alert sq-alert--error" style="margin-bottom: 24px;"><i class="fas fa-exclamation-circle"></i> <?= htmlspecialchars($error_msg) ?></div>
     <?php endif; ?>
 
-    <div class="bg-[#242B38] rounded-xl shadow-lg border border-gray-700 overflow-hidden">
-        <div class="overflow-x-auto">
-            <table class="w-full text-sm text-left text-gray-300">
-                <thead class="text-xs text-gray-400 uppercase bg-[#1A1F2B] border-b border-gray-700">
+    <!-- Toolbar Row (Search + Add Button) -->
+    <div class="toolbar-row">
+        <form method="GET" style="margin: 0;">
+            <div class="toolbar-search">
+                <i class="fas fa-search"></i>
+                <input type="text" name="search" value="<?= htmlspecialchars($search) ?>" placeholder="Search name, contact, or code...">
+            </div>
+        </form>
+        <button type="button" onclick="openModal()" class="sq-btn sq-btn--primary" style="height: 44px; padding: 0 20px;">
+            <i class="fas fa-plus"></i> Add Supplier
+        </button>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="kpi-row">
+        <div class="kpi-card">
+            <div class="kpi-label">Total Suppliers</div>
+            <div class="kpi-value"><?= number_format($total_suppliers) ?></div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Active Suppliers</div>
+            <div class="kpi-value" style="color: #10b981;"><?= number_format($active_suppliers) ?></div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Inactive Suppliers</div>
+            <div class="kpi-value" style="color: #ef4444;"><?= number_format($inactive_suppliers) ?></div>
+        </div>
+    </div>
+
+    <!-- Data Table -->
+    <div class="table-wrapper">
+        <div style="overflow-x: auto;">
+            <table class="sq-table">
+                <thead>
                     <tr>
-                        <th class="px-6 py-4">Company / Code</th>
-                        <th class="px-6 py-4">Contact Person</th>
-                        <th class="px-6 py-4">Contact Info</th>
-                        <th class="px-6 py-4 text-center">Lead Time</th>
-                        <th class="px-6 py-4 text-center">Status</th>
-                        <th class="px-6 py-4 text-center">Actions</th>
+                        <th>Company</th>
+                        <th>Contact Person</th>
+                        <th>Phone / Email</th>
+                        <th style="text-align:center;">Lead Time</th>
+                        <th style="text-align:center;">Status</th>
+                        <th style="text-align:right;">Actions</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <?php if(empty($suppliers)): ?>
-                        <tr><td colspan="6" class="px-6 py-8 text-center text-gray-500">No suppliers found.</td></tr>
+                    <?php if (empty($suppliers)): ?>
+                        <tr>
+                            <td colspan="6" style="text-align:center; padding:64px 24px; color:var(--sq-slate-gray);">
+                                <i class="fas fa-truck" style="font-size:32px; color:var(--sq-platinum); display:block; margin-bottom:16px;"></i>
+                                <div style="font-size: 16px; font-weight: 500; margin-bottom: 4px;">No suppliers found</div>
+                                <div style="font-size: 14px;">Add your first supplier to start creating purchase orders.</div>
+                            </td>
+                        </tr>
                     <?php else: ?>
                         <?php foreach($suppliers as $s): ?>
-                            <tr class="border-b border-gray-700 hover:bg-[#2D3748] transition">
-                                <td class="px-6 py-4">
-                                    <!-- Changed to supplier_name -->
-                                    <div class="font-bold text-white text-base"><?= htmlspecialchars($s['supplier_name']) ?></div>
-                                    <?php if(!empty($s['supplier_code'])): ?>
-                                        <div class="text-xs text-orange-400 font-mono mt-1"><?= htmlspecialchars($s['supplier_code']) ?></div>
-                                    <?php endif; ?>
+                            <tr>
+                                <td>
+                                    <div class="company-cell">
+                                        <span class="company-name"><?= htmlspecialchars($s['supplier_name']) ?></span>
+                                        <?php if(!empty($s['supplier_code'])): ?>
+                                            <span class="company-code"><?= htmlspecialchars($s['supplier_code']) ?></span>
+                                        <?php endif; ?>
+                                    </div>
                                 </td>
-                                <td class="px-6 py-4"><?= htmlspecialchars($s['contact_person'] ?? 'N/A') ?></td>
-                                <td class="px-6 py-4">
-                                    <div class="text-gray-300 font-mono text-xs"><i class="fas fa-phone mr-1"></i> <?= htmlspecialchars($s['phone'] ?? 'N/A') ?></div>
+                                <td style="font-weight: 500;"><?= htmlspecialchars($s['contact_person'] ?? '—') ?></td>
+                                <td>
+                                    <div class="contact-cell">
+                                        <?php if(!empty($s['phone'])): ?>
+                                            <a href="tel:<?= htmlspecialchars($s['phone']) ?>" class="contact-link">
+                                                <i class="fas fa-phone-alt" style="font-size:11px;"></i> <?= htmlspecialchars($s['phone']) ?>
+                                            </a>
+                                        <?php endif; ?>
+                                        <?php if(!empty($s['email'])): ?>
+                                            <a href="mailto:<?= htmlspecialchars($s['email']) ?>" class="contact-link">
+                                                <i class="fas fa-envelope" style="font-size:11px;"></i> <?= htmlspecialchars($s['email']) ?>
+                                            </a>
+                                        <?php endif; ?>
+                                        <?php if(empty($s['phone']) && empty($s['email'])): ?>
+                                            <span style="color:var(--sq-slate-gray);">—</span>
+                                        <?php endif; ?>
+                                    </div>
                                 </td>
-                                <td class="px-6 py-4 text-center">
-                                    <span class="bg-gray-800 text-gray-300 px-2 py-1 rounded text-xs font-bold border border-gray-600">
-                                        <?= htmlspecialchars($s['lead_time'] ?? 0) ?> Days
+                                <td style="text-align:center;">
+                                    <span class="sq-badge sq-badge--neutral" style="font-family: monospace;"><?= (int)($s['lead_time'] ?? 0) ?> days</span>
+                                </td>
+                                <td style="text-align:center;">
+                                    <span class="sq-badge <?= ($s['status'] ?? 'Active') === 'Active' ? 'sq-badge--success' : 'sq-badge--error' ?>">
+                                        <?= htmlspecialchars($s['status'] ?? 'Active') ?>
                                     </span>
                                 </td>
-                                <td class="px-6 py-4 text-center">
-                                    <?php if(($s['status'] ?? 'Active') === 'Active'): ?>
-                                        <span class="bg-green-900 text-green-300 text-xs font-bold px-3 py-1 rounded-full border border-green-700">Active</span>
-                                    <?php else: ?>
-                                        <span class="bg-red-900 text-red-300 text-xs font-bold px-3 py-1 rounded-full border border-red-700">Inactive</span>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="px-6 py-4 text-center space-x-3">
-                                    <button onclick='editSupplier(<?= json_encode($s) ?>)' class="text-blue-400 hover:text-blue-300 transition"><i class="fas fa-edit"></i></button>
-                                    <form action="../actions/supplier_action.php" method="POST" class="inline-block" onsubmit="return confirm('Delete this supplier?');">
-                                        <input type="hidden" name="action" value="delete">
-                                        <input type="hidden" name="id" value="<?= $s['id'] ?>">
-                                        <button type="submit" class="text-red-400 hover:text-red-300 transition"><i class="fas fa-trash"></i></button>
-                                    </form>
+                                <td>
+                                    <div class="action-btns">
+                                        <a href="purchase_orders.php?supplier=<?= $s['id'] ?>" class="sq-btn sq-btn--ghost sq-btn--sm" title="View Orders">
+                                            <i class="fas fa-file-invoice"></i>
+                                        </a>
+                                        <button type="button" onclick='editSupplier(<?= json_encode($s) ?>)' class="sq-btn sq-btn--outline sq-btn--sm">
+                                            <i class="fas fa-pen"></i> Edit
+                                        </button>
+                                    </div>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -112,68 +246,69 @@ require_once '../includes/sidebar.php';
     </div>
 </div>
 
-<!-- Dark Theme Modal -->
-<div id="supplierModal" class="fixed inset-0 bg-black bg-opacity-70 backdrop-blur-sm hidden items-center justify-center z-50 transition-opacity">
-    <div class="bg-[#242B38] rounded-xl shadow-2xl w-full max-w-lg mx-4 overflow-hidden border border-gray-700">
-        
-        <div class="px-6 py-4 border-b border-gray-700 flex justify-between items-center bg-[#1A1F2B]">
-            <h3 id="modalTitle" class="text-lg font-bold text-white">Add New Supplier</h3>
-            <button onclick="closeModal()" class="text-gray-400 hover:text-red-400 focus:outline-none transition">
-                <i class="fas fa-times fa-lg"></i>
-            </button>
+<!-- Supplier Modal (Add/Edit) -->
+<div id="supplierModal" class="sq-modal">
+    <div class="sq-modal__panel">
+        <div class="sq-modal__head">
+            <h3 id="modalTitle" style="margin:0; font-size: 20px; font-weight: 600;">Add New Supplier</h3>
+            <button type="button" onclick="closeModal()" style="background:var(--sq-cloud); border:none; width:32px; height:32px; border-radius:50%; cursor:pointer; display:flex; align-items:center; justify-content:center;"><i class="fas fa-times"></i></button>
         </div>
         
-        <form action="../actions/supplier_action.php" method="POST" class="p-6">
-            <input type="hidden" name="action" id="formAction" value="add">
-            <input type="hidden" name="id" id="supplierId" value="">
+        <form method="POST" action="">
+            <div class="sq-modal__body">
+                <input type="hidden" name="action" id="formAction" value="add">
+                <input type="hidden" name="id" id="supplierId" value="">
 
-            <div class="grid grid-cols-2 gap-4 mb-4">
-                <div>
-                    <!-- Changed name to supplier_name -->
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Company Name *</label>
-                    <input type="text" name="supplier_name" id="supplier_name" required class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition" placeholder="e.g. Samsung Kenya">
+                <div style="margin-bottom: 20px;">
+                    <label class="sq-field-label">Company Name *</label>
+                    <input type="text" name="supplier_name" id="supplier_name" required class="sq-input" placeholder="e.g. Acme Corp">
                 </div>
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Supplier Code</label>
-                    <input type="text" name="supplier_code" id="supplier_code" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition font-mono" placeholder="e.g. SUP-001">
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px;">
+                    <div>
+                        <label class="sq-field-label">Supplier Code</label>
+                        <input type="text" name="supplier_code" id="supplier_code" class="sq-input sq-mono" placeholder="e.g. SUP-001">
+                    </div>
+                    <div>
+                        <label class="sq-field-label">Contact Person</label>
+                        <input type="text" name="contact_person" id="contact_person" class="sq-input" placeholder="e.g. John Doe">
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px;">
+                    <div>
+                        <label class="sq-field-label">Phone Number</label>
+                        <input type="text" name="phone" id="phone" class="sq-input sq-mono" placeholder="e.g. +254 700 000 000">
+                    </div>
+                    <div>
+                        <label class="sq-field-label">Email Address</label>
+                        <input type="email" name="email" id="email" class="sq-input" placeholder="e.g. orders@acme.com">
+                    </div>
+                </div>
+
+                <div style="margin-bottom: 20px;">
+                    <label class="sq-field-label">Physical Address</label>
+                    <textarea name="address" id="address" class="sq-textarea" rows="2" placeholder="Warehouse or office location..."></textarea>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+                    <div>
+                        <label class="sq-field-label">Lead Time (Days)</label>
+                        <input type="number" name="lead_time" id="lead_time" class="sq-input" min="0" value="7">
+                    </div>
+                    <div>
+                        <label class="sq-field-label">Status</label>
+                        <select name="status" id="status" class="sq-select">
+                            <option value="Active">Active</option>
+                            <option value="Inactive">Inactive</option>
+                        </select>
+                    </div>
                 </div>
             </div>
 
-            <div class="grid grid-cols-2 gap-4 mb-4">
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Contact Person</label>
-                    <input type="text" name="contact_person" id="contact_person" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition" placeholder="e.g. John Kamau">
-                </div>
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Phone Number</label>
-                    <input type="text" name="phone" id="phone" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition font-mono" placeholder="07XX XXX XXX">
-                </div>
-            </div>
-
-            <!-- REMOVED EMAIL FIELD HERE -->
-
-            <div class="mb-4">
-                <label class="block text-sm font-medium text-gray-300 mb-1">Physical Address</label>
-                <input type="text" name="address" id="address" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition" placeholder="e.g. Industrial Area, Nairobi">
-            </div>
-
-            <div class="grid grid-cols-2 gap-4 mb-6">
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Lead Time (Days)</label>
-                    <input type="number" name="lead_time" id="lead_time" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition" placeholder="e.g. 3">
-                </div>
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Status</label>
-                    <select name="status" id="status" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition">
-                        <option value="Active">Active</option>
-                        <option value="Inactive">Inactive</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="flex justify-end gap-3 pt-4 border-t border-gray-700">
-                <button type="button" onclick="closeModal()" class="px-4 py-2 bg-gray-700 text-white rounded-lg hover:bg-gray-600 transition">Cancel</button>
-                <button type="submit" class="px-6 py-2 bg-orange-500 text-white font-bold rounded-lg shadow hover:bg-orange-600 transition">Save Supplier</button>
+            <div class="sq-modal__foot">
+                <button type="button" onclick="closeModal()" class="sq-btn sq-btn--ghost">Cancel</button>
+                <button type="submit" class="sq-btn sq-btn--primary">Save Supplier</button>
             </div>
         </form>
     </div>
@@ -181,26 +316,28 @@ require_once '../includes/sidebar.php';
 
 <script>
     const modal = document.getElementById('supplierModal');
-    
+
     function openModal() {
         document.getElementById('modalTitle').innerText = 'Add New Supplier';
         document.getElementById('formAction').value = 'add';
         document.getElementById('supplierId').value = '';
+        
         document.getElementById('supplier_name').value = '';
         document.getElementById('supplier_code').value = '';
         document.getElementById('contact_person').value = '';
         document.getElementById('phone').value = '';
+        document.getElementById('email').value = '';
         document.getElementById('address').value = '';
-        document.getElementById('lead_time').value = '';
+        document.getElementById('lead_time').value = '7';
         document.getElementById('status').value = 'Active';
         
-        modal.classList.remove('hidden');
-        modal.classList.add('flex');
+        modal.classList.add('is-open');
+        document.body.style.overflow = 'hidden';
     }
 
     function closeModal() {
-        modal.classList.add('hidden');
-        modal.classList.remove('flex');
+        modal.classList.remove('is-open');
+        document.body.style.overflow = 'auto';
     }
 
     function editSupplier(supplier) {
@@ -208,17 +345,21 @@ require_once '../includes/sidebar.php';
         document.getElementById('formAction').value = 'edit';
         document.getElementById('supplierId').value = supplier.id;
         
-        // Changed to supplier_name
-        document.getElementById('supplier_name').value = supplier.supplier_name;
+        document.getElementById('supplier_name').value = supplier.supplier_name || '';
         document.getElementById('supplier_code').value = supplier.supplier_code || '';
         document.getElementById('contact_person').value = supplier.contact_person || '';
         document.getElementById('phone').value = supplier.phone || '';
+        document.getElementById('email').value = supplier.email || '';
         document.getElementById('address').value = supplier.address || '';
-        document.getElementById('lead_time').value = supplier.lead_time || '';
+        document.getElementById('lead_time').value = supplier.lead_time || '7';
         document.getElementById('status').value = supplier.status || 'Active';
         
-        modal.classList.remove('hidden');
-        modal.classList.add('flex');
+        modal.classList.add('is-open');
+        document.body.style.overflow = 'hidden';
+    }
+
+    window.onclick = function(event) {
+        if (event.target == modal) closeModal();
     }
 </script>
 

@@ -1,8 +1,7 @@
 <?php
 session_start();
-require_once 'config/database.php'; // Adjust path if your config is elsewhere
+require_once 'config/database.php';
 
-// Handle Item Removal
 if (isset($_GET['remove_key'])) {
     $key = $_GET['remove_key'];
     if (isset($_SESSION['cart'][$key])) {
@@ -12,7 +11,6 @@ if (isset($_GET['remove_key'])) {
     exit;
 }
 
-// Redirect if cart is empty
 if (!isset($_SESSION['cart']) || empty($_SESSION['cart'])) {
     header("Location: index.php");
     exit;
@@ -22,13 +20,11 @@ $cart_items = [];
 $total_price = 0;
 
 foreach ($_SESSION['cart'] as $key => $item) {
-    // Assuming your database has a 'products' table
     $stmt = $pdo->prepare("SELECT product_name, selling_price FROM products WHERE id = ?");
     $stmt->execute([$item['id']]);
     $product = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if ($product) {
-        // Safely check if custom_price exists to prevent the Warning you saw earlier
         $custom_price = isset($item['custom_price']) ? $item['custom_price'] : 0;
         $price = ($custom_price > 0) ? $custom_price : $product['selling_price'];
         
@@ -49,301 +45,577 @@ foreach ($_SESSION['cart'] as $key => $item) {
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Checkout | Eckose Techs</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <style>
-        body { font-family: 'Inter', sans-serif; background-color: #f3f4f6; }
-        .payment-option { transition: all 0.2s ease; cursor: pointer; border: 2px solid #e5e7eb; }
-        .payment-option.active { border-color: #22c55e; background-color: #f0fdf4; }
-        .sticky-footer { position: fixed; bottom: 0; left: 0; right: 0; z-index: 50; }
-        .spinner { border: 3px solid rgba(34, 197, 94, 0.3); border-radius: 50%; border-top: 3px solid #22c55e; width: 40px; height: 40px; animation: spin 1s linear infinite; }
-        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Checkout — Eckose Techs</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500&family=Inter:wght@400;500;600&family=DM+Sans:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+  :root {
+    --blue: #006aff; --blue-press: #0057d1;
+    --carbon: #1a1a1a; --slate: #737373;
+    --platinum: #d9d9d9; --ash: #b3b3b3;
+    --cloud: #f2f2f2; --paper: #ffffff; --obsidian: #030303;
+    --success: #12805c; --error: #d92d20;
+    --radius-md: 4px; --radius-2xl: 20px; --radius-3xl: 24px; --radius-3xl-2: 32px;
+    --shadow-sm: rgba(0,0,0,.16) 0 1px 4px;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--cloud); color: var(--carbon);
+    font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+    font-size: 14px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- Header ---------- */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 64px; padding: 0 30px;
+    background: var(--paper);
+  }
+  .topbar__left { display: flex; align-items: center; gap: 16px; }
+  .icon-btn {
+    width: 36px; height: 36px; border-radius: var(--radius-3xl-2);
+    background: transparent; border: 0; cursor: pointer;
+    display: grid; place-items: center; color: var(--carbon);
+    text-decoration: none;
+  }
+  .icon-btn:hover { background: var(--cloud); }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--carbon); }
+  .brand__mark {
+    width: 28px; height: 28px;
+    border-radius: var(--radius-md);
+    background: var(--carbon);
+    position: relative;
+  }
+  .brand__mark::after {
+    content: ''; position: absolute; inset: 8px;
+    background: var(--paper); border-radius: 1px;
+  }
+  .brand__name {
+    font-family: 'Inter Tight', sans-serif;
+    font-weight: 500; font-size: 15px;
+    letter-spacing: -0.012em;
+  }
+  .topbar__right {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--slate);
+  }
+  .topbar__right i { color: var(--success); }
+
+  /* ---------- Layout ---------- */
+  .wrap {
+    max-width: 1100px; margin: 0 auto;
+    padding: 24px 24px 96px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 380px;
+    gap: 24px;
+    align-items: start;
+  }
+  @media (max-width: 860px) {
+    .wrap { grid-template-columns: 1fr; padding-bottom: 120px; }
+  }
+
+  /* ---------- Cards ---------- */
+  .card {
+    background: var(--paper);
+    border-radius: var(--radius-3xl);
+    padding: 24px;
+  }
+  .card + .card { margin-top: 16px; }
+  .card__title {
+    display: flex; align-items: center; gap: 10px;
+    font-family: 'Inter Tight', sans-serif;
+    font-weight: 400; font-size: 20px; line-height: 1.3;
+    letter-spacing: -0.24px;
+    margin: 0 0 20px;
+  }
+  .card__step {
+    width: 24px; height: 24px;
+    border-radius: var(--radius-3xl-2);
+    background: var(--cloud);
+    color: var(--slate);
+    font-family: 'Inter', sans-serif;
+    font-weight: 500; font-size: 12px;
+    display: grid; place-items: center;
+    flex-shrink: 0;
+  }
+
+  /* ---------- Fields ---------- */
+  .field { margin-bottom: 16px; }
+  .field:last-child { margin-bottom: 0; }
+  .field__label {
+    display: block; font-size: 13px; font-weight: 500;
+    color: var(--carbon); margin-bottom: 6px;
+  }
+  .field__input {
+    width: 100%;
+    padding: 12px 15px;
+    border: 1px solid var(--platinum);
+    border-radius: var(--radius-md);
+    background: var(--paper);
+    color: var(--carbon);
+    font-family: inherit; font-size: 15px;
+    outline: none;
+    transition: border-color .12s;
+  }
+  .field__input::placeholder { color: var(--slate); }
+  .field__input:focus { border-color: var(--blue); }
+
+  /* ---------- Payment method tiles ---------- */
+  .methods {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  @media (max-width: 480px) { .methods { grid-template-columns: 1fr; } }
+
+  .method {
+    padding: 16px;
+    border: 1px solid var(--platinum);
+    border-radius: var(--radius-md);
+    background: var(--paper);
+    display: flex; align-items: center; gap: 12px;
+    cursor: pointer;
+    text-align: left;
+    font-family: inherit;
+    transition: border-color .12s, background-color .12s;
+    min-height: 64px;
+  }
+  .method:hover { border-color: var(--ash); }
+  .method[aria-pressed="true"] {
+    border-color: var(--blue);
+    background: rgba(0, 106, 255, .04);
+  }
+  .method__icon {
+    width: 36px; height: 36px;
+    border-radius: var(--radius-md);
+    background: var(--cloud);
+    display: grid; place-items: center;
+    color: var(--carbon); font-size: 15px;
+    flex-shrink: 0;
+    transition: background-color .12s, color .12s;
+  }
+  .method[aria-pressed="true"] .method__icon {
+    background: rgba(0, 106, 255, .1);
+    color: var(--blue);
+  }
+  .method__label {
+    font-size: 14px; font-weight: 500;
+    color: var(--carbon);
+    line-height: 1.35;
+  }
+  .method__sub {
+    font-size: 12px; color: var(--slate);
+    margin-top: 2px;
+  }
+  .method__radio {
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    border: 1.5px solid var(--platinum);
+    margin-left: auto;
+    flex-shrink: 0;
+    display: grid; place-items: center;
+    transition: all .12s;
+  }
+  .method[aria-pressed="true"] .method__radio {
+    border-color: var(--blue);
+    background: var(--blue);
+  }
+  .method__radio::after {
+    content: '';
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--paper);
+    opacity: 0;
+  }
+  .method[aria-pressed="true"] .method__radio::after { opacity: 1; }
+
+  /* ---------- Summary ---------- */
+  .summary { position: sticky; top: 88px; }
+  @media (max-width: 860px) { .summary { position: static; } }
+
+  .summary__items {
+    display: flex; flex-direction: column; gap: 14px;
+    max-height: 320px; overflow-y: auto;
+    padding-right: 4px; margin-bottom: 20px;
+  }
+  .summary__items::-webkit-scrollbar { width: 6px; }
+  .summary__items::-webkit-scrollbar-thumb { background: var(--platinum); border-radius: 6px; }
+
+  .line { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: start; }
+  .line__name { font-size: 14px; font-weight: 500; color: var(--carbon); line-height: 1.38; }
+  .line__spec {
+    display: inline-block; font-size: 11px;
+    color: var(--slate);
+    border: 1px solid var(--platinum);
+    padding: 1px 6px; border-radius: var(--radius-md);
+    margin-top: 4px;
+  }
+  .line__detail { font-size: 12px; color: var(--slate); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .line__remove {
+    font-size: 11px; color: var(--error); text-decoration: none;
+    margin-top: 6px; display: inline-block;
+  }
+  .line__remove:hover { text-decoration: underline; }
+  .line__total {
+    font-size: 14px; font-weight: 500; color: var(--carbon);
+    font-variant-numeric: tabular-nums; text-align: right;
+  }
+
+  .summary__total {
+    display: flex; justify-content: space-between; align-items: baseline;
+    padding-top: 16px;
+    border-top: 1px solid var(--platinum);
+    margin-bottom: 20px;
+  }
+  .summary__total-label { font-size: 14px; color: var(--slate); }
+  .summary__total-amount {
+    font-family: 'Inter Tight', sans-serif;
+    font-weight: 400; font-size: 28px;
+    letter-spacing: -0.38px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---------- Buttons ---------- */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%;
+    padding: 13px 20px;
+    border-radius: var(--radius-md);
+    font-family: 'DM Sans', 'Inter', sans-serif;
+    font-weight: 500; font-size: 15px;
+    text-decoration: none; cursor: pointer;
+    border: 1px solid transparent;
+    transition: background-color .12s, border-color .12s;
+  }
+  .btn--primary {
+    background: var(--blue); color: #fff;
+    border-color: var(--blue);
+    box-shadow: var(--shadow-sm);
+  }
+  .btn--primary:hover { background: var(--blue-press); border-color: var(--blue-press); }
+  .btn--primary:disabled { opacity: .5; pointer-events: none; }
+
+  /* ---------- Mobile sticky footer ---------- */
+  .mobile-bar {
+    display: none;
+    position: fixed; bottom: 0; left: 0; right: 0;
+    background: var(--paper);
+    border-top: 1px solid var(--platinum);
+    padding: 12px 16px 16px;
+    z-index: 40;
+  }
+  @media (max-width: 860px) { .mobile-bar { display: block; } }
+  .mobile-bar__inner { max-width: 400px; margin: 0 auto; }
+
+  /* ---------- Modal ---------- */
+  .modal {
+    position: fixed; inset: 0;
+    background: rgba(3, 3, 3, .65);
+    display: none; align-items: center; justify-content: center;
+    padding: 16px; z-index: 100;
+  }
+  .modal.is-open { display: flex; }
+  .modal__panel {
+    background: var(--paper);
+    border-radius: var(--radius-3xl);
+    padding: 32px 28px;
+    max-width: 380px; width: 100%;
+    text-align: center;
+  }
+  .modal__state { display: none; }
+  .modal__state.is-active { display: block; }
+
+  .modal__spinner {
+    width: 40px; height: 40px;
+    border: 3px solid var(--cloud);
+    border-top-color: var(--blue);
+    border-radius: 50%;
+    margin: 0 auto 24px;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .modal__icon {
+    width: 64px; height: 64px;
+    border-radius: var(--radius-3xl-2);
+    display: grid; place-items: center;
+    margin: 0 auto 20px;
+    font-size: 26px;
+  }
+  .modal__icon--waiting { background: rgba(0, 106, 255, .1); color: var(--blue); }
+  .modal__icon--success { background: rgba(18, 128, 92, .12); color: var(--success); }
+
+  .modal__title {
+    font-family: 'Inter Tight', sans-serif;
+    font-weight: 400; font-size: 22px; line-height: 1.25;
+    letter-spacing: -0.29px;
+    margin: 0 0 8px;
+  }
+  .modal__text { font-size: 14px; color: var(--slate); margin: 0 0 20px; line-height: 1.5; }
+  .modal__text strong { color: var(--carbon); font-weight: 500; }
+  .modal__hint { font-size: 12px; color: var(--ash); }
+</style>
 </head>
-<body class="text-gray-800 pb-24 md:pb-0"> 
+<body>
 
-    <!-- HEADER WITH BACK BUTTON -->
-    <header class="bg-white shadow-sm py-4 px-6 flex justify-between items-center">
-        <div class="flex items-center gap-4">
-            <a href="index.php" class="text-gray-500 hover:text-orange-500 transition bg-gray-100 p-2 rounded-full w-10 h-10 flex items-center justify-center">
-                <i class="fas fa-arrow-left"></i>
-            </a>
-            <a href="index.php" class="flex items-center gap-2">
-                <div class="bg-orange-500 text-white rounded-full w-8 h-8 flex items-center justify-center font-bold text-sm">E</div>
-                <span class="text-xl font-bold tracking-widest text-gray-900">ECKOSE</span>
-            </a>
-        </div>
-        <div class="text-sm font-semibold text-gray-500 hidden sm:flex items-center gap-2">
-            <i class="fas fa-lock text-green-500"></i> Secure Checkout
-        </div>
-    </header>
+<header class="topbar">
+  <div class="topbar__left">
+    <a href="index.php" class="icon-btn" aria-label="Back to cart">
+      <i class="fas fa-arrow-left"></i>
+    </a>
+    <a href="index.php" class="brand">
+      <span class="brand__mark" aria-hidden="true"></span>
+      <span class="brand__name">ECKOSE</span>
+    </a>
+  </div>
+  <div class="topbar__right">
+    <i class="fas fa-lock"></i>
+    <span>Secure checkout</span>
+  </div>
+</header>
 
-    <main class="max-w-6xl mx-auto p-4 md:p-8 flex flex-col md:flex-row gap-8 mt-4">
-        
-        <div class="w-full md:w-3/5 order-2 md:order-1">
-            <form id="checkoutForm" onsubmit="processOrder(event)">
-                <!-- Customer Details -->
-                <div class="bg-white rounded-2xl shadow-sm p-6 md:p-8 mb-6">
-                    <h2 class="text-xl font-extrabold text-gray-900 mb-6 flex items-center gap-2">
-                        <span class="bg-gray-100 text-gray-600 w-8 h-8 rounded-full flex items-center justify-center text-sm">1</span>
-                        Customer Details
-                    </h2>
-                    <div class="space-y-4">
-                        <div>
-                            <label class="block text-sm font-bold text-gray-700 mb-2">Full Name</label>
-                            <div class="relative">
-                                <i class="fas fa-user absolute left-4 top-4 text-gray-400"></i>
-                                <input type="text" id="customerName" required placeholder="e.g. John Doe" class="w-full pl-11 pr-4 py-3 border-2 border-gray-200 rounded-xl focus:border-orange-500 outline-none transition font-medium">
-                            </div>
-                        </div>
-                        <div>
-                            <label class="block text-sm font-bold text-gray-700 mb-2">M-Pesa Phone Number</label>
-                            <div class="relative">
-                                <i class="fas fa-phone absolute left-4 top-4 text-gray-400"></i>
-                                <input type="tel" id="customerPhone" required placeholder="07XX XXX XXX" inputmode="numeric" pattern="[0-9]{10}" class="w-full pl-11 pr-4 py-3 border-2 border-gray-200 rounded-xl focus:border-orange-500 outline-none transition font-medium">
-                            </div>
-                        </div>
-                    </div>
-                </div>
+<main class="wrap">
 
-                <!-- Payment Method -->
-                <div class="bg-white rounded-2xl shadow-sm p-6 md:p-8">
-                    <h2 class="text-xl font-extrabold text-gray-900 mb-6 flex items-center gap-2">
-                        <span class="bg-gray-100 text-gray-600 w-8 h-8 rounded-full flex items-center justify-center text-sm">2</span>
-                        Payment Method
-                    </h2>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div class="payment-option active rounded-xl p-4 flex items-center gap-4" onclick="selectPayment('mpesa')">
-                            <div class="w-10 h-10 bg-green-100 rounded-full flex items-center justify-center text-green-600 text-xl">
-                                <i class="fas fa-mobile-alt"></i>
-                            </div>
-                            <div>
-                                <p class="font-bold text-gray-900">Lipa na M-Pesa</p>
-                            </div>
-                            <div class="ml-auto w-5 h-5 rounded-full border-2 border-green-500 flex items-center justify-center bg-green-500" id="radio-mpesa">
-                                <i class="fas fa-check text-white text-xs"></i>
-                            </div>
-                        </div>
-                        <div class="payment-option rounded-xl p-4 flex items-center gap-4" onclick="selectPayment('pickup')">
-                            <div class="w-10 h-10 bg-gray-100 rounded-full flex items-center justify-center text-gray-600 text-xl">
-                                <i class="fas fa-store"></i>
-                            </div>
-                            <div>
-                                <p class="font-bold text-gray-900">Pay on Pickup</p>
-                            </div>
-                            <div class="ml-auto w-5 h-5 rounded-full border-2 border-gray-300 flex items-center justify-center" id="radio-pickup"></div>
-                        </div>
-                    </div>
-                </div>
-            </form>
+  <section>
+    <form id="checkoutForm" onsubmit="processOrder(event)">
+      <div class="card">
+        <h2 class="card__title">
+          <span class="card__step">1</span>
+          Customer details
+        </h2>
+
+        <div class="field">
+          <label class="field__label" for="customerName">Full name</label>
+          <input class="field__input" type="text" id="customerName" required placeholder="e.g. John Doe">
         </div>
 
-        <!-- Order Summary -->
-        <div class="w-full md:w-2/5 order-1 md:order-2">
-            <div class="bg-white rounded-2xl shadow-sm p-6 md:p-8 md:sticky md:top-8">
-                <h2 class="text-xl font-extrabold text-gray-900 mb-6">Order Summary</h2>
-                
-                <div class="space-y-4 mb-6 max-h-64 overflow-y-auto pr-2">
-                    <?php foreach($cart_items as $item): ?>
-                        <div class="flex justify-between items-start border-b border-gray-100 pb-4">
-                            <div class="flex-1 pr-4">
-                                <p class="font-bold text-gray-900 text-sm leading-tight"><?= htmlspecialchars($item['name']) ?></p>
-                                <span class="inline-block mt-1 text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-bold uppercase"><?= htmlspecialchars($item['spec']) ?></span>
-                                <p class="text-xs text-gray-500 mt-1">Qty: <?= $item['qty'] ?> × Ksh <?= number_format($item['price'], 2) ?></p>
-                                
-                                <a href="checkout.php?remove_key=<?= $item['key'] ?>" class="inline-block mt-2 text-red-500 hover:text-red-700 text-xs font-bold transition">
-                                    <i class="fas fa-trash-alt mr-1"></i> Remove
-                                </a>
-                            </div>
-                            <p class="font-bold text-gray-900">Ksh <?= number_format($item['subtotal'], 2) ?></p>
-                        </div>
-                    <?php endforeach; ?>
-                </div>
+        <div class="field">
+          <label class="field__label" for="customerPhone">M-Pesa phone number</label>
+          <input class="field__input" type="tel" id="customerPhone" required placeholder="07XX XXX XXX" inputmode="numeric" pattern="[0-9]{10}">
+        </div>
+      </div>
 
-                <div class="space-y-3 text-sm font-medium border-t border-gray-100 pt-4">
-                    <div class="flex justify-between items-center pt-3 mt-3 border-t border-gray-200">
-                        <span class="text-lg font-bold text-gray-900">Total:</span>
-                        <span class="text-2xl font-extrabold text-orange-500">Ksh <?= number_format($total_price, 2) ?></span>
-                    </div>
-                </div>
+      <div class="card">
+        <h2 class="card__title">
+          <span class="card__step">2</span>
+          Payment method
+        </h2>
 
-                <button type="submit" form="checkoutForm" id="desktopSubmitBtn" class="hidden md:flex w-full mt-6 bg-[#1A1F2B] hover:bg-black text-white font-bold py-4 rounded-xl shadow-lg justify-center items-center gap-2 text-lg transition">
-                    <i class="fas fa-lock text-green-400"></i> Pay with M-Pesa
-                </button>
+        <div class="methods" role="radiogroup" aria-label="Payment method">
+          <button type="button" class="method" data-method="mpesa" aria-pressed="true" onclick="selectPayment('mpesa')">
+            <span class="method__icon"><i class="fas fa-mobile-alt"></i></span>
+            <span>
+              <div class="method__label">Lipa na M-Pesa</div>
+              <div class="method__sub">STK prompt to your phone</div>
+            </span>
+            <span class="method__radio" aria-hidden="true"></span>
+          </button>
+
+          <button type="button" class="method" data-method="pickup" aria-pressed="false" onclick="selectPayment('pickup')">
+            <span class="method__icon"><i class="fas fa-store"></i></span>
+            <span>
+              <div class="method__label">Pay on pickup</div>
+              <div class="method__sub">Reserve now, pay in store</div>
+            </span>
+            <span class="method__radio" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <aside class="summary">
+    <div class="card">
+      <h2 class="card__title">Order summary</h2>
+
+      <div class="summary__items">
+        <?php foreach ($cart_items as $item): ?>
+          <div class="line">
+            <div>
+              <div class="line__name"><?= htmlspecialchars($item['name']) ?></div>
+              <span class="line__spec"><?= htmlspecialchars($item['spec']) ?></span>
+              <div class="line__detail"><?= $item['qty'] ?> × Ksh <?= number_format($item['price'], 2) ?></div>
+              <a href="checkout.php?remove_key=<?= htmlspecialchars($item['key']) ?>" class="line__remove">Remove</a>
             </div>
-        </div>
-    </main>
+            <div class="line__total">Ksh <?= number_format($item['subtotal'], 2) ?></div>
+          </div>
+        <?php endforeach; ?>
+      </div>
 
-    <!-- Mobile Button -->
-    <div class="sticky-footer bg-white border-t border-gray-200 p-4 md:hidden">
-        <button type="submit" form="checkoutForm" id="mobileSubmitBtn" class="w-full bg-[#1A1F2B] text-white font-bold py-4 rounded-xl shadow-lg flex justify-center items-center gap-2 text-lg">
-            <i class="fas fa-lock text-green-400"></i> Pay with M-Pesa
-        </button>
+      <div class="summary__total">
+        <span class="summary__total-label">Total</span>
+        <span class="summary__total-amount">Ksh <?= number_format($total_price, 2) ?></span>
+      </div>
+
+      <button type="submit" form="checkoutForm" id="desktopSubmitBtn" class="btn btn--primary">
+        <i class="fas fa-lock"></i>
+        <span id="submitLabel">Pay with M-Pesa</span>
+      </button>
+    </div>
+  </aside>
+</main>
+
+<div class="mobile-bar">
+  <div class="mobile-bar__inner">
+    <button type="submit" form="checkoutForm" class="btn btn--primary">
+      <i class="fas fa-lock"></i>
+      <span id="submitLabelMobile">Pay with M-Pesa</span>
+    </button>
+  </div>
+</div>
+
+<div id="processingModal" class="modal">
+  <div class="modal__panel">
+
+    <div id="state-loading" class="modal__state is-active">
+      <div class="modal__spinner"></div>
+      <h3 class="modal__title">Sending prompt…</h3>
+      <p class="modal__text">Initiating M-Pesa STK Push.</p>
     </div>
 
-    <!-- Processing Modal -->
-    <div id="processingModal" class="fixed inset-0 z-[100] hidden flex items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm p-4">
-        <div class="bg-white rounded-3xl p-8 max-w-sm w-full text-center shadow-2xl relative">
-            
-            <!-- State 1: Sending STK Push -->
-            <div id="state-loading">
-                <div class="mx-auto flex items-center justify-center mb-6">
-                    <div class="spinner"></div>
-                </div>
-                <h3 class="text-2xl font-extrabold text-gray-900 mb-2">Sending Prompt...</h3>
-                <p class="text-gray-500 mb-6 text-sm">Initiating M-Pesa STK Push...</p>
-            </div>
-
-            <!-- State 2: Waiting for PIN -->
-            <div id="state-waiting" class="hidden">
-                <div class="w-20 h-20 mx-auto bg-green-100 rounded-full flex items-center justify-center mb-6">
-                    <i class="fas fa-mobile-alt text-3xl text-green-600 animate-bounce"></i>
-                </div>
-                <h3 class="text-2xl font-extrabold text-gray-900 mb-2">Check your phone!</h3>
-                <p class="text-gray-500 mb-6 text-sm">We sent an M-Pesa prompt to <strong id="displayPhone" class="text-gray-900"></strong>. Enter your PIN to complete the payment.</p>
-                <p class="text-xs text-gray-400">Do not close this page.</p>
-            </div>
-
-            <!-- State 3: Success -->
-            <div id="state-success" class="hidden">
-                <div class="w-20 h-20 mx-auto bg-green-500 rounded-full flex items-center justify-center mb-6 text-white text-3xl">
-                    <i class="fas fa-check"></i>
-                </div>
-                <h3 class="text-2xl font-extrabold text-gray-900 mb-2">Payment Received!</h3>
-                <p class="text-gray-500 mb-6 text-sm">Your order has been placed successfully.</p>
-                <a href="index.php" class="block w-full bg-[#1A1F2B] hover:bg-black text-white font-bold py-3 rounded-xl transition">
-                    <i class="fas fa-home mr-2"></i> Return to Home
-                </a>
-            </div>
-
-        </div>
+    <div id="state-waiting" class="modal__state">
+      <div class="modal__icon modal__icon--waiting">
+        <i class="fas fa-mobile-alt"></i>
+      </div>
+      <h3 class="modal__title">Check your phone</h3>
+      <p class="modal__text">
+        We sent an M-Pesa prompt to <strong id="displayPhone"></strong>.
+        Enter your PIN to complete the payment.
+      </p>
+      <p class="modal__hint">Do not close this page.</p>
     </div>
 
-    <script>
-        let selectedMethod = 'mpesa';
+    <div id="state-success" class="modal__state">
+      <div class="modal__icon modal__icon--success">
+        <i class="fas fa-check"></i>
+      </div>
+      <h3 class="modal__title">Payment received</h3>
+      <p class="modal__text">Your order has been placed successfully.</p>
+      <a href="index.php" class="btn btn--primary">
+        <i class="fas fa-home"></i>
+        Return to home
+      </a>
+    </div>
 
-        function selectPayment(method) {
-            selectedMethod = method;
-            document.querySelectorAll('.payment-option').forEach(el => el.classList.remove('active'));
-            
-            if (method === 'mpesa') {
-                document.querySelectorAll('.payment-option')[0].classList.add('active');
-                document.getElementById('radio-mpesa').className = 'ml-auto w-5 h-5 rounded-full border-2 border-green-500 flex items-center justify-center bg-green-500';
-                document.getElementById('radio-mpesa').innerHTML = '<i class="fas fa-check text-white text-xs"></i>';
-                document.getElementById('radio-pickup').className = 'ml-auto w-5 h-5 rounded-full border-2 border-gray-300 flex items-center justify-center';
-                document.getElementById('radio-pickup').innerHTML = '';
-            } else {
-                document.querySelectorAll('.payment-option')[1].classList.add('active');
-                document.getElementById('radio-pickup').className = 'ml-auto w-5 h-5 rounded-full border-2 border-green-500 flex items-center justify-center bg-green-500';
-                document.getElementById('radio-pickup').innerHTML = '<i class="fas fa-check text-white text-xs"></i>';
-                document.getElementById('radio-mpesa').className = 'ml-auto w-5 h-5 rounded-full border-2 border-gray-300 flex items-center justify-center';
-                document.getElementById('radio-mpesa').innerHTML = '';
-            }
+  </div>
+</div>
+
+<script>
+  let selectedMethod = 'mpesa';
+
+  function selectPayment(method) {
+    selectedMethod = method;
+
+    document.querySelectorAll('.method').forEach(el => {
+      el.setAttribute('aria-pressed', String(el.dataset.method === method));
+    });
+
+    // Sync the submit button label — small additive fix (was always "Pay with M-Pesa")
+    const label = method === 'mpesa' ? 'Pay with M-Pesa' : 'Reserve order';
+    const a = document.getElementById('submitLabel');
+    const b = document.getElementById('submitLabelMobile');
+    if (a) a.textContent = label;
+    if (b) b.textContent = label;
+  }
+
+  function setModalState(state) {
+    ['loading', 'waiting', 'success'].forEach(s => {
+      document.getElementById('state-' + s).classList.toggle('is-active', s === state);
+    });
+  }
+
+  function processOrder(event) {
+    event.preventDefault();
+
+    const name = document.getElementById('customerName').value;
+    let phone = document.getElementById('customerPhone').value;
+    const totalAmount = <?= (float)$total_price ?>;
+
+    phone = phone.replace(/\s+/g, '');
+    if (phone.startsWith('0')) {
+      phone = '254' + phone.substring(1);
+    }
+
+    if (selectedMethod === 'mpesa') {
+      document.getElementById('processingModal').classList.add('is-open');
+      setModalState('loading');
+
+      let formData = new FormData();
+      formData.append('action', 'place_online_order');
+      formData.append('name', name);
+      formData.append('phone', phone);
+      formData.append('total', totalAmount);
+
+      fetch('actions/order_action.php', { method: 'POST', body: formData })
+      .then(res => res.json())
+      .then(orderData => {
+        if (!orderData.success) {
+          alert("Error saving order: " + orderData.message);
+          document.getElementById('processingModal').classList.remove('is-open');
+          return;
         }
 
-        function processOrder(event) {
-            event.preventDefault();
+        fetch('mpesa_api.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phone: phone,
+            amount: totalAmount,
+            name: name,
+            order_id: orderData.order_id
+          })
+        })
+        .then(response => response.json())
+        .then(data => {
+          if (!data.success) {
+            alert("M-Pesa Error: " + data.message);
+            document.getElementById('processingModal').classList.remove('is-open');
+            return;
+          }
 
-            const name = document.getElementById('customerName').value;
-            let phone = document.getElementById('customerPhone').value;
-            const totalAmount = <?= $total_price ?>; 
+          setModalState('waiting');
+          document.getElementById('displayPhone').innerText = phone;
 
-            // 🛠️ FIX: Format phone to 2547XXXXXXXX for Safaricom
-            phone = phone.replace(/\s+/g, '');
-            if (phone.startsWith('0')) {
-                phone = '254' + phone.substring(1);
+          let pollCount = 0;
+          const pollInterval = setInterval(() => {
+            pollCount++;
+            fetch(`check_payment_status.php?order_id=${orderData.order_id}`)
+            .then(res => res.json())
+            .then(statusData => {
+              if (statusData.status === 'paid') {
+                clearInterval(pollInterval);
+                setModalState('success');
+              }
+            })
+            .catch(err => console.log("Polling error:", err));
+
+            if (pollCount > 40) {
+              clearInterval(pollInterval);
+              alert("Payment timeout. Please check your M-Pesa messages.");
+              document.getElementById('processingModal').classList.remove('is-open');
             }
+          }, 3000);
+        })
+        .catch(() => {
+          alert("Network error reaching M-Pesa API.");
+          document.getElementById('processingModal').classList.remove('is-open');
+        });
+      })
+      .catch(() => {
+        alert("Could not connect to order processing server.");
+        document.getElementById('processingModal').classList.remove('is-open');
+      });
 
-            if (selectedMethod === 'mpesa') {
-                // Show Modal - Loading State
-                document.getElementById('processingModal').classList.remove('hidden');
-                document.getElementById('state-loading').classList.remove('hidden');
-                document.getElementById('state-waiting').classList.add('hidden');
-                document.getElementById('state-success').classList.add('hidden');
-
-                let formData = new FormData();
-                formData.append('action', 'place_online_order'); 
-                formData.append('name', name);
-                formData.append('phone', phone);
-                formData.append('total', totalAmount);
-
-                // Step 1: Save order to DB and get Order ID
-                fetch('actions/order_action.php', { method: 'POST', body: formData })
-                .then(res => res.json())
-                .then(orderData => {
-                    
-                    if (orderData.success) {
-                        
-                        // Step 2: Trigger M-Pesa STK Push
-                        fetch('mpesa_api.php', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ 
-                                phone: phone, 
-                                amount: totalAmount, 
-                                name: name,
-                                order_id: orderData.order_id 
-                            })
-                        })
-                        .then(response => response.json())
-                        .then(data => {
-                            if (data.success) {
-                                // STK Push sent successfully
-                                document.getElementById('state-loading').classList.add('hidden');
-                                document.getElementById('state-waiting').classList.remove('hidden');
-                                document.getElementById('displayPhone').innerText = phone;
-
-                                // Step 3: Start Polling to check payment status
-                                let pollCount = 0;
-                                const pollInterval = setInterval(() => {
-                                    pollCount++;
-                                    
-                                    // Check status.php for the order
-                                    fetch(`check_payment_status.php?order_id=${orderData.order_id}`)
-                                    .then(res => res.json())
-                                    .then(statusData => {
-                                        if (statusData.status === 'paid') {
-                                            clearInterval(pollInterval);
-                                            document.getElementById('state-waiting').classList.add('hidden');
-                                            document.getElementById('state-success').classList.remove('hidden');
-                                        }
-                                    })
-                                    .catch(err => console.log("Polling error:", err));
-
-                                    // Stop polling after 2 minutes (40 checks * 3s)
-                                    if (pollCount > 40) {
-                                        clearInterval(pollInterval);
-                                        alert("Payment timeout. Please check your M-Pesa messages.");
-                                        document.getElementById('processingModal').classList.add('hidden');
-                                    }
-                                }, 3000); // Check every 3 seconds
-
-                            } else {
-                                alert("M-Pesa Error: " + data.message);
-                                document.getElementById('processingModal').classList.add('hidden');
-                            }
-                        })
-                        .catch(error => {
-                            alert("Network error reaching M-Pesa API.");
-                            document.getElementById('processingModal').classList.add('hidden');
-                        });
-                    } else {
-                        alert("Error saving order: " + orderData.message);
-                        document.getElementById('processingModal').classList.add('hidden');
-                    }
-                })
-                .catch(error => {
-                    alert("Could not connect to order processing server.");
-                    document.getElementById('processingModal').classList.add('hidden');
-                });
-
-            } else {
-                alert("Order Reserved! Please pick up your items at our store.");
-            }
-        }
-    </script>
+    } else {
+      alert("Order Reserved! Please pick up your items at our store.");
+    }
+  }
+</script>
 </body>
 </html>

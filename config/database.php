@@ -25,4 +25,4 @@ try {
     // 6. Catch errors and show a clear message
     die("Database Connection failed: " . $e->getMessage());
 }
-?>
+?>\

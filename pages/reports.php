@@ -1,225 +1,342 @@
 <?php
-// eckose_pos/pages/reports.php
 require_once '../includes/auth_check.php';
 require_once '../config/database.php';
 
-if ($_SESSION['role'] !== 'Admin') {
-    header("Location: dashboard.php");
-    exit();
-}
+if (($_SESSION['role'] ?? '') !== 'Admin') { header("Location: dashboard.php"); exit(); }
 
-// 1. Set Default Dates
-$from_date = isset($_GET['from_date']) ? $_GET['from_date'] : date('Y-m-d');
-$to_date = isset($_GET['to_date']) ? $_GET['to_date'] : date('Y-m-d');
-$branch_filter = isset($_GET['branch_id']) ? $_GET['branch_id'] : 'All';
+$today = date('Y-m-d');
 
-// Fetch all branches for the dropdown
+$from_date = $_GET['from_date'] ?? $today;
+$to_date = $_GET['to_date'] ?? $today;
+
+// Backend validation: Prevent future dates
+if ($from_date > $today) $from_date = $today;
+if ($to_date > $today) $to_date = $today;
+
+$branch_filter = $_GET['branch_id'] ?? 'All';
+
 $branches = $pdo->query("SELECT id, branch_name FROM branches")->fetchAll();
 
-// 2. Build the Query
-$query = "
-    SELECT s.*, u.username as cashier_name, c.full_name as customer_name, b.branch_name
-    FROM sales s
-    LEFT JOIN users u ON s.user_id = u.id
-    LEFT JOIN customers c ON s.customer_id = c.id
-    LEFT JOIN branches b ON s.branch_id = b.id
-    WHERE DATE(s.created_at) BETWEEN ? AND ?
-";
+// --- 1. Main Query ---
+$query = "SELECT s.*, u.username as cashier_name, c.full_name as customer_name, b.branch_name
+          FROM sales s
+          LEFT JOIN users u ON s.user_id = u.id
+          LEFT JOIN customers c ON s.customer_id = c.id
+          LEFT JOIN branches b ON s.branch_id = b.id
+          WHERE DATE(s.created_at) BETWEEN ? AND ?";
 $params = [$from_date, $to_date];
 
 if ($branch_filter !== 'All') {
     $query .= " AND s.branch_id = ?";
     $params[] = $branch_filter;
 }
-
 $query .= " ORDER BY s.created_at DESC";
 $stmt = $pdo->prepare($query);
 $stmt->execute($params);
 $sales = $stmt->fetchAll();
 
-// 3. Calculate Totals
+// --- 2. Calculate KPIs & Analytics ---
 $total_revenue = 0;
 $total_transactions = count($sales);
+$payment_stats = [];
+$branch_stats = [];
+$chart_dates = [];
+$chart_totals = [];
+
 foreach ($sales as $sale) {
     $total_revenue += $sale['total_amount'];
+    
+    // Payment breakdown
+    $method = $sale['payment_method'] ?? 'Cash';
+    if (!isset($payment_stats[$method])) $payment_stats[$method] = 0;
+    $payment_stats[$method] += $sale['total_amount'];
+
+    // Branch breakdown
+    $b_name = $sale['branch_name'] ?? 'Main HQ';
+    if (!isset($branch_stats[$b_name])) $branch_stats[$b_name] = 0;
+    $branch_stats[$b_name] += $sale['total_amount'];
+
+    // Chart data (Group by Date)
+    $date_key = date('M d', strtotime($sale['created_at']));
+    if (!isset($chart_totals[$date_key])) $chart_totals[$date_key] = 0;
+    $chart_totals[$date_key] += $sale['total_amount'];
+}
+
+$avg_basket = $total_transactions > 0 ? ($total_revenue / $total_transactions) : 0;
+$top_payment = !empty($payment_stats) ? array_search(max($payment_stats), $payment_stats) : '—';
+
+// Format Chart Data for JS
+$chart_data = [];
+foreach($chart_totals as $date => $total) {
+    $chart_dates[] = $date;
+    $chart_data[] = $total;
 }
 
 require_once '../includes/header.php';
 require_once '../includes/sidebar.php';
 ?>
 
-<!-- Print Header (Only visible on paper) -->
-<div class="hidden print:block text-center mb-8 border-b-2 border-black pb-4">
-    <h1 class="text-3xl font-extrabold text-black uppercase tracking-widest mb-1">Eckose Techs</h1>
-    <h2 class="text-xl font-bold text-gray-800">Sales Report</h2>
-    <p class="text-sm text-gray-600 mt-2">
-        Period: <?= date('M d, Y', strtotime($from_date)) ?> to <?= date('M d, Y', strtotime($to_date)) ?>
-    </p>
+<!-- Load Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+    /* --- PRINT STYLES --- */
+    .print-only { display: none; } 
+    
+    @media print {
+        .no-print, .sq-sidebar, .sq-topbar { display: none !important; }
+        .print-only { display: block !important; text-align: center; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 20px; }
+        .sq-page { padding: 0 !important; margin: 0 !important; max-width: 100% !important; }
+        .sq-card, .kpi-card, .table-wrapper { border: 1px solid #ccc !important; box-shadow: none !important; }
+        body { background: #fff !important; }
+    }
+
+    /* --- SCREEN STYLES --- */
+    .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+    .kpi-card { background: var(--sq-paper); padding: 20px; border-radius: 8px; border: 1px solid var(--sq-platinum); box-shadow: 0 1px 3px rgba(0,0,0,0.02); }
+    .kpi-label { font-size: 12px; font-weight: 600; color: var(--sq-slate-gray); text-transform: uppercase; margin-bottom: 8px; letter-spacing: 0.5px; }
+    .kpi-value { font-size: 28px; font-weight: 700; color: var(--sq-carbon); font-family: var(--sq-font-display); line-height: 1.1; }
+    
+    .charts-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; margin-bottom: 24px; }
+    .chart-card { background: var(--sq-paper); border: 1px solid var(--sq-platinum); border-radius: 8px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.02); display: flex; flex-direction: column; }
+    .chart-title { font-size: 14px; font-weight: 600; color: var(--sq-slate-gray); text-transform: uppercase; margin-bottom: 20px; letter-spacing: 0.5px; }
+    
+    /* Fixed Branch Leaderboard Styles */
+    .branch-leaderboard { display: flex; flex-direction: column; gap: 12px; height: 100%; justify-content: center; }
+    .branch-item { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: #f8fafc; border-radius: 6px; border: 1px solid var(--sq-cloud); }
+    .branch-item-name { font-weight: 600; color: var(--sq-carbon); font-size: 14px; }
+    .branch-item-amount { font-weight: 700; color: var(--sq-signal-blue); font-size: 15px; }
+
+    @media (max-width: 1024px) {
+        .kpi-row { grid-template-columns: 1fr 1fr; }
+        .charts-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 768px) {
+        .kpi-row { grid-template-columns: 1fr; }
+    }
+</style>
+
+<!-- HIDDEN PRINT HEADER -->
+<div class="print-only">
+    <h1 style="font-size:24px; margin:0; font-family: sans-serif;">ECKOSE TECHS</h1>
+    <h2 style="font-size:16px; margin:4px 0; font-family: sans-serif;">Sales & Revenue Report</h2>
+    <p style="font-size:12px; margin:4px 0; font-family: sans-serif;">Period: <?= date('M d, Y', strtotime($from_date)) ?> to <?= date('M d, Y', strtotime($to_date)) ?></p>
 </div>
 
-<!-- Main Content Area -->
-<div class="bg-[#1A1F2B] min-h-screen p-8 rounded-2xl border border-gray-800 shadow-inner text-gray-200 print-container">
-
-    <!-- Screen Only Header -->
-    <div class="mb-8 border-b border-gray-700 pb-4 flex justify-between items-end print:hidden">
+<div class="sq-page" style="padding: 32px; max-width: 1400px; margin: 0 auto;">
+    
+    <!-- Header -->
+    <div class="sq-dash-head no-print" style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px;">
         <div>
-            <h2 class="text-3xl font-bold text-white tracking-wide">Sales Reports</h2>
-            <p class="text-gray-400 mt-1">Filter and export transaction data.</p>
+            <h1 class="sq-h1">Business Intelligence</h1>
+            <p class="sq-sub">Analyze sales trends, payments, and branch performance.</p>
         </div>
-        <button onclick="window.print()" class="bg-[#2D3748] hover:bg-gray-700 border border-gray-600 text-white text-sm font-bold py-2 px-4 rounded-lg shadow transition flex items-center">
-            <i class="fas fa-file-pdf mr-2 text-red-500"></i> Export PDF
+        <button type="button" onclick="window.print()" class="sq-btn sq-btn--outline" style="height: 40px;">
+            <i class="fas fa-file-pdf"></i> Export PDF
         </button>
     </div>
 
-    <!-- Filters (Hidden in print) -->
-    <div class="bg-[#242B38] rounded-xl shadow-lg border border-gray-700 p-4 mb-6 print:hidden">
-        <form method="GET" class="flex flex-wrap items-end gap-4">
+    <!-- Filter Bar -->
+    <div class="sq-card no-print" style="margin-bottom:24px; background: var(--sq-cloud); border-color: var(--sq-platinum); padding: 20px;">
+        <form method="GET" style="display:flex; gap:16px; flex-wrap:wrap; align-items:flex-end;">
             <div>
-                <label class="block text-xs font-bold text-gray-400 mb-1 uppercase">From Date</label>
-                <input type="date" name="from_date" value="<?= htmlspecialchars($from_date) ?>" class="bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-2 focus:outline-none focus:border-orange-500">
+                <label class="sq-field-label" style="margin-bottom: 6px;">From date</label>
+                <input type="date" name="from_date" max="<?= $today ?>" value="<?= htmlspecialchars($from_date) ?>" class="sq-input" style="background: #fff;">
             </div>
             <div>
-                <label class="block text-xs font-bold text-gray-400 mb-1 uppercase">To Date</label>
-                <input type="date" name="to_date" value="<?= htmlspecialchars($to_date) ?>" class="bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-2 focus:outline-none focus:border-orange-500">
+                <label class="sq-field-label" style="margin-bottom: 6px;">To date</label>
+                <input type="date" name="to_date" max="<?= $today ?>" value="<?= htmlspecialchars($to_date) ?>" class="sq-input" style="background: #fff;">
             </div>
             <div>
-                <label class="block text-xs font-bold text-gray-400 mb-1 uppercase">Branch</label>
-                <select name="branch_id" class="bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-2 focus:outline-none focus:border-orange-500">
-                    <option value="All">All Branches</option>
-                    <?php foreach($branches as $b): ?>
+                <label class="sq-field-label" style="margin-bottom: 6px;">Branch</label>
+                <select name="branch_id" class="sq-select" style="background: #fff;">
+                    <option value="All">All branches</option>
+                    <?php foreach ($branches as $b): ?>
                         <option value="<?= $b['id'] ?>" <?= $branch_filter == $b['id'] ? 'selected' : '' ?>>
                             <?= htmlspecialchars($b['branch_name']) ?>
                         </option>
                     <?php endforeach; ?>
                 </select>
             </div>
-            <button type="submit" class="bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 px-6 rounded-lg shadow transition flex items-center">
-                <i class="fas fa-filter mr-2"></i> Filter
-            </button>
+            <button type="submit" class="sq-btn sq-btn--primary" style="height: 42px; padding: 0 24px;"><i class="fas fa-filter"></i> Apply Filter</button>
         </form>
     </div>
 
-    <!-- 1. THE DATA TABLE -->
-    <div class="bg-[#242B38] rounded-xl shadow-lg border border-gray-700 overflow-hidden print-table-wrapper mb-8">
-        <div class="overflow-x-auto">
-            <table class="w-full text-sm text-left text-gray-300 print-table">
-                <thead class="text-xs text-gray-400 uppercase bg-[#1A1F2B] border-b border-gray-700 print-thead">
+    <!-- 1. KPI Cards -->
+    <div class="kpi-row">
+        <div class="kpi-card">
+            <div class="kpi-label">Total Revenue</div>
+            <div class="kpi-value" style="color: var(--sq-signal-blue);">Ksh <?= number_format($total_revenue, 2) ?></div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Total Transactions</div>
+            <div class="kpi-value"><?= number_format($total_transactions) ?></div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Avg. Basket Value</div>
+            <div class="kpi-value">Ksh <?= number_format($avg_basket, 2) ?></div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Top Payment Method</div>
+            <div class="kpi-value" style="color: #10b981;"><?= htmlspecialchars($top_payment) ?></div>
+        </div>
+    </div>
+
+    <!-- 2. Visual Charts -->
+    <div class="charts-grid no-print">
+        <!-- Revenue Trend -->
+        <div class="chart-card">
+            <div class="chart-title">Revenue Trend</div>
+            <div style="flex: 1; min-height: 250px; position: relative;">
+                <canvas id="trendChart"></canvas>
+            </div>
+        </div>
+
+        <!-- Branch Leaderboard / Payment Breakdown -->
+        <div class="chart-card">
+            <?php if ($branch_filter === 'All'): ?>
+                <div class="chart-title">Sales by Branch</div>
+                <div class="branch-leaderboard">
+                    <?php arsort($branch_stats); foreach($branch_stats as $b_name => $b_total): ?>
+                        <div class="branch-item">
+                            <span class="branch-item-name"><i class="fas fa-store" style="color:var(--sq-slate-gray); font-size:12px; margin-right:6px;"></i> <?= htmlspecialchars($b_name) ?></span>
+                            <span class="branch-item-amount">Ksh <?= number_format($b_total, 2) ?></span>
+                        </div>
+                    <?php endforeach; ?>
+                    <?php if(empty($branch_stats)): ?>
+                        <div style="text-align:center; color:var(--sq-slate-gray); padding: 20px;">No branch data available.</div>
+                    <?php endif; ?>
+                </div>
+            <?php else: ?>
+                <div class="chart-title">Payment Breakdown</div>
+                <div style="flex: 1; min-height: 250px; position: relative; display: flex; justify-content: center;">
+                    <canvas id="paymentChart"></canvas>
+                </div>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- 3. Detailed Transaction Table -->
+    <div class="sq-card sq-card--flat" style="padding: 0; overflow: hidden; margin-bottom: 32px;">
+        <div style="padding: 20px 24px; border-bottom: 1px solid var(--sq-platinum); background: #f8fafc;" class="no-print">
+            <h3 style="margin: 0; font-size: 16px; font-weight: 600;">Transaction Ledger</h3>
+        </div>
+        
+        <div style="overflow-x: auto; width: 100%; -webkit-overflow-scrolling: touch;">
+            <table class="sq-table" style="width: 100%; min-width: 1000px; border: none;">
+                <thead>
                     <tr>
-                        <th class="px-6 py-4">Date & Time</th>
-                        <th class="px-6 py-4">Receipt No</th>
-                        <th class="px-6 py-4">Branch</th>
-                        <th class="px-6 py-4">Cashier</th>
-                        <th class="px-6 py-4">Payment Method</th>
-                        <th class="px-6 py-4 text-right">Amount (Ksh)</th>
+                        <th style="white-space: nowrap;">Date & time</th>
+                        <th style="white-space: nowrap;">Receipt no</th>
+                        <th style="white-space: nowrap;">Branch</th>
+                        <th style="white-space: nowrap;">Cashier</th>
+                        <th style="white-space: nowrap;">Customer</th>
+                        <th style="white-space: nowrap;">Payment</th>
+                        <th style="text-align:right; white-space: nowrap;">Amount (Ksh)</th>
+                        <th style="text-align:center; white-space: nowrap;" class="no-print">Action</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <?php if(empty($sales)): ?>
-                        <tr><td colspan="6" class="px-6 py-8 text-center text-gray-500 print-text">No sales found for the selected filters.</td></tr>
-                    <?php else: ?>
-                        <?php foreach($sales as $sale): ?>
-                            <tr class="border-b border-gray-700 hover:bg-[#2D3748] transition print-row">
-                                <td class="px-6 py-4 text-xs print-text"><?= date('M d, Y h:i A', strtotime($sale['created_at'])) ?></td>
-                                <td class="px-6 py-4 font-mono text-orange-400 font-bold print-text"><?= htmlspecialchars($sale['receipt_no']) ?></td>
-                                <td class="px-6 py-4 font-bold text-blue-400 print-text"><?= htmlspecialchars($sale['branch_name'] ?? 'Main HQ') ?></td>
-                                <td class="px-6 py-4 print-text"><?= htmlspecialchars($sale['cashier_name'] ?? 'Admin') ?></td>
-                                <td class="px-6 py-4 print-text">
-                                    <?php 
-                                    $method = $sale['payment_method'] ?? 'Cash';
-                                    if ($method === 'Mpesa' || $method === 'M-Pesa') { echo 'M-Pesa'; } 
-                                    elseif ($method === 'Card') { echo 'Card'; } 
-                                    elseif ($method === 'Online Pickup') { echo 'Online Pickup'; } 
-                                    else { echo 'Cash'; }
-                                    ?>
-                                </td>
-                                <td class="px-6 py-4 text-right font-bold text-white print-text"><?= number_format($sale['total_amount'], 2) ?></td>
-                            </tr>
-                        <?php endforeach; ?>
-                    <?php endif; ?>
+                    <?php if (empty($sales)): ?>
+                        <tr><td colspan="8" style="text-align:center; padding:48px; color:var(--sq-slate);">No sales found for the selected filters.</td></tr>
+                    <?php else: foreach ($sales as $sale): ?>
+                        <tr>
+                            <td class="sq-mono" style="font-size: 13px; color: var(--sq-slate-gray); white-space: nowrap;">
+                                <?= date('M d, Y h:i A', strtotime($sale['created_at'])) ?>
+                            </td>
+                            <td style="font-weight:500; font-family: monospace; white-space: nowrap;">
+                                <?= htmlspecialchars($sale['receipt_no']) ?>
+                            </td>
+                            <td style="white-space: nowrap;"><?= htmlspecialchars($sale['branch_name'] ?? 'Main HQ') ?></td>
+                            <td style="white-space: nowrap;"><?= htmlspecialchars($sale['cashier_name'] ?? 'Admin') ?></td>
+                            <td style="white-space: nowrap;"><?= htmlspecialchars($sale['customer_name'] ?? '—') ?></td>
+                            <td style="white-space: nowrap;">
+                                <span class="sq-badge sq-badge--neutral">
+                                    <?= htmlspecialchars($sale['payment_method'] ?? 'Cash') ?>
+                                </span>
+                            </td>
+                            <td style="text-align:right; font-weight:600; white-space: nowrap;">
+                                <?= number_format($sale['total_amount'], 2) ?>
+                            </td>
+                            <!-- NEW ACTION COLUMN -->
+                            <td style="text-align:center;" class="no-print">
+                                <a href="pos_receipt.php?receipt=<?= htmlspecialchars($sale['receipt_no']) ?>&view=admin" target="_blank" class="sq-btn sq-btn--ghost sq-btn--sm" style="padding: 4px 10px; font-size: 12px;">
+                                    <i class="fas fa-eye"></i> View
+                                </a>
+                            </td>
+                        </tr>
+                    <?php endforeach; endif; ?>
                 </tbody>
             </table>
         </div>
     </div>
-
-    <!-- 2. SUMMARY CARDS (AT THE BOTTOM) -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-6 print-summary-container">
-        <div class="bg-[#242B38] rounded-xl shadow-lg border border-gray-700 p-6 relative overflow-hidden print-card">
-            <p class="text-gray-400 text-xs font-bold uppercase tracking-wider mb-1 print-text">Total Revenue</p>
-            <p class="text-4xl font-extrabold text-white print-text">Ksh <?= number_format($total_revenue, 2) ?></p>
-        </div>
-        <div class="bg-[#242B38] rounded-xl shadow-lg border border-gray-700 p-6 relative overflow-hidden print-card">
-            <p class="text-gray-400 text-xs font-bold uppercase tracking-wider mb-1 print-text">Total Transactions</p>
-            <p class="text-4xl font-extrabold text-white print-text"><?= number_format($total_transactions) ?></p>
-        </div>
-    </div>
-
 </div>
 
-<!-- THE PRINT FIX STYLESHEET -->
-<style>
-    @media print {
-        /* 1. Force page breaks and allow scrolling */
-        html, body {
-            height: auto !important;
-            overflow: visible !important;
-            background: white !important;
+<script>
+    // --- Revenue Trend Chart ---
+    const ctxTrend = document.getElementById('trendChart').getContext('2d');
+    let gradient = ctxTrend.createLinearGradient(0, 0, 0, 250);
+    gradient.addColorStop(0, 'rgba(0, 106, 255, 0.2)');
+    gradient.addColorStop(1, 'rgba(0, 106, 255, 0)');
+
+    const chartData = <?= json_encode($chart_data ?? []) ?>;
+    const maxData = Math.max(...chartData, 0);
+    const suggestedMax = maxData === 0 ? 1000 : (maxData * 1.2);
+
+    new Chart(ctxTrend, {
+        type: 'line',
+        data: {
+            labels: <?= json_encode($chart_dates ?? []) ?>,
+            datasets: [{
+                label: 'Daily Revenue',
+                data: chartData,
+                borderColor: '#006aff',
+                backgroundColor: gradient,
+                borderWidth: 3,
+                pointBackgroundColor: '#ffffff',
+                pointBorderColor: '#006aff',
+                pointBorderWidth: 2,
+                pointRadius: 5, 
+                pointHoverRadius: 7,
+                fill: true,
+                tension: 0.3
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { 
+                legend: { display: false },
+                tooltip: { callbacks: { label: function(context) { return ' Ksh ' + context.parsed.y.toLocaleString(); } } }
+            },
+            scales: {
+                y: { beginAtZero: true, suggestedMax: suggestedMax, grid: { color: '#f2f2f2' }, ticks: { callback: (val) => 'Ksh ' + val.toLocaleString() } },
+                x: { grid: { display: false } }
+            }
         }
+    });
 
-        /* 2. Hide screen-only elements */
-        #sidebar, aside, header, nav, .print\:hidden {
-            display: none !important;
+    <?php if ($branch_filter !== 'All'): ?>
+    // --- Payment Breakdown Chart ---
+    const ctxPayment = document.getElementById('paymentChart').getContext('2d');
+    new Chart(ctxPayment, {
+        type: 'doughnut',
+        data: {
+            labels: <?= json_encode(array_keys($payment_stats)) ?>,
+            datasets: [{
+                data: <?= json_encode(array_values($payment_stats)) ?>,
+                backgroundColor: ['#006aff', '#10b981', '#f59e0b', '#8b5cf6', '#64748b'],
+                borderWidth: 0
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: '70%',
+            plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, padding: 20 } } }
         }
-
-        /* 3. Reset container heights and backgrounds */
-        .print-container {
-            background: white !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            border: none !important;
-            box-shadow: none !important;
-            min-height: auto !important; /* Crucial: fixes the 1-page cutoff */
-        }
-
-        /* 4. Format the table */
-        .print-table-wrapper {
-            border: none !important;
-            background: white !important;
-            overflow: visible !important;
-        }
-
-        .print-table { width: 100% !important; border-collapse: collapse !important; }
-        .print-thead { background-color: #f0f0f0 !important; border-bottom: 2px solid #000 !important; }
-
-        .print-table th, .print-table td {
-            border: 1px solid #000 !important;
-            padding: 8px !important;
-            color: #000 !important;
-            font-size: 12px !important;
-        }
-
-        /* 5. Allow table rows to break across pages naturally */
-        .print-row {
-            page-break-inside: auto !important;
-        }
-
-        /* 6. Format Summary Cards */
-        .print-summary-container {
-            display: flex !important;
-            justify-content: space-between !important;
-            margin-top: 40px !important;
-            page-break-inside: avoid !important;
-        }
-
-        .print-card {
-            background: white !important;
-            border: 2px solid #000 !important;
-            padding: 15px !important;
-            width: 48% !important;
-        }
-
-        /* 7. Force all text to be black */
-        .print-text { color: #000 !important; }
-    }
-</style>
+    });
+    <?php endif; ?>
+</script>
 
 <?php require_once '../includes/footer.php'; ?>

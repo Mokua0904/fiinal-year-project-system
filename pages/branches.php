@@ -1,186 +1,277 @@
 <?php
-// eckose_pos/pages/branches.php
 require_once '../includes/auth_check.php';
-
-// Only Admins can manage branches
-if ($_SESSION['role'] !== 'Admin') {
-    header("Location: dashboard.php");
-    exit();
-}
-
 require_once '../config/database.php';
 
-// Handle Search
-$search = isset($_GET['search']) ? trim($_GET['search']) : '';
-if ($search) {
-    $stmt = $pdo->prepare("SELECT * FROM branches WHERE branch_name LIKE ? OR address LIKE ? OR manager_name LIKE ? ORDER BY id DESC");
-    $stmt->execute(["%$search%", "%$search%", "%$search%"]);
-} else {
-    $stmt = $pdo->query("SELECT * FROM branches ORDER BY id DESC");
+if (($_SESSION['role'] ?? '') !== 'Admin') { 
+    header("Location: dashboard.php"); 
+    exit(); 
 }
+
+$action_msg = '';
+$error_msg = '';
+
+// --- 1. Handle Add / Edit Form Submission ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = $_POST['action'] ?? '';
+    $name = trim($_POST['branch_name'] ?? '');
+    $manager_id = !empty($_POST['manager_id']) ? (int)$_POST['manager_id'] : null;
+    $address = trim($_POST['address'] ?? '');
+    $type = $_POST['branch_type'] ?? 'Branch';
+    $status = $_POST['status'] ?? 'Active';
+
+    if ($action === 'add' && $name) {
+        try {
+            // Notice we are now saving manager_id, not manager_name
+            $stmt = $pdo->prepare("INSERT INTO branches (branch_name, manager_id, address, branch_type, status) VALUES (?, ?, ?, ?, ?)");
+            $stmt->execute([$name, $manager_id, $address, $type, $status]);
+            $action_msg = "Branch '$name' added successfully.";
+        } catch (PDOException $e) {
+            $error_msg = "Error adding branch: " . $e->getMessage();
+        }
+    } elseif ($action === 'edit' && $name && isset($_POST['id'])) {
+        try {
+            $stmt = $pdo->prepare("UPDATE branches SET branch_name=?, manager_id=?, address=?, branch_type=?, status=? WHERE id=?");
+            $stmt->execute([$name, $manager_id, $address, $type, $status, $_POST['id']]);
+            $action_msg = "Branch '$name' updated successfully.";
+        } catch (PDOException $e) {
+            $error_msg = "Error updating branch: " . $e->getMessage();
+        }
+    }
+}
+
+// --- 2. Fetch Branches with Real-Time Advanced Metrics ---
+$search = isset($_GET['search']) ? trim($_GET['search']) : '';
+
+$sql = "
+    SELECT b.*, u.username as manager_name,
+    (SELECT COALESCE(SUM(total_amount), 0) FROM sales WHERE branch_id = b.id AND DATE(created_at) = CURDATE()) as today_sales,
+    (SELECT COALESCE(SUM(stock_quantity * selling_price), 0) FROM products WHERE branch_id = b.id) as stock_value,
+    (SELECT COUNT(id) FROM users WHERE branch_id = b.id AND status = 'Active') as staff_count
+    FROM branches b
+    LEFT JOIN users u ON b.manager_id = u.id
+";
+$params = [];
+
+if ($search) {
+    $sql .= " WHERE b.branch_name LIKE ? OR b.address LIKE ?";
+    $params = ["%$search%", "%$search%"];
+}
+$sql .= " ORDER BY b.branch_name ASC";
+
+$stmt = $pdo->prepare($sql);
+$stmt->execute($params);
 $branches = $stmt->fetchAll();
+
+// Fetch managers to populate the dropdown in the modal
+$managers = $pdo->query("SELECT id, username FROM users WHERE role IN ('Admin', 'Manager') ORDER BY username")->fetchAll();
+
+// --- 3. Calculate Global KPIs ---
+$total_branches = count($branches);
+$total_network_sales = 0;
+$total_network_stock = 0;
+foreach ($branches as $b) {
+    $total_network_sales += $b['today_sales'];
+    $total_network_stock += $b['stock_value'];
+}
 
 require_once '../includes/header.php';
 require_once '../includes/sidebar.php';
 ?>
 
-<div class="bg-[#1A1F2B] min-h-screen p-8 rounded-2xl border border-gray-800 shadow-inner text-gray-200">
+<style>
+    /* Page Layout */
+    .sq-page-container { padding: 32px; max-width: 1400px; margin: 0 auto; }
+    .toolbar-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; gap: 16px; flex-wrap: wrap; }
+    .toolbar-search { position: relative; display: flex; align-items: center; width: 320px; max-width: 100%; background: var(--sq-paper); border: 1px solid var(--sq-platinum); border-radius: 6px; }
+    .toolbar-search i { position: absolute; left: 14px; color: var(--sq-slate-gray); font-size: 14px; }
+    .toolbar-search input { padding: 12px 14px 12px 40px; border: none; background: transparent; width: 100%; outline: none; font-size: 14px; }
 
-    <!-- Header with Search -->
-    <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 border-b border-gray-700 pb-4 gap-4">
+    /* KPI Cards */
+    .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-bottom: 24px; }
+    .kpi-card { background: var(--sq-paper); padding: 24px; border-radius: 8px; border: 1px solid var(--sq-platinum); }
+    .kpi-label { font-size: 12px; font-weight: 600; color: var(--sq-slate-gray); text-transform: uppercase; margin-bottom: 8px; }
+    .kpi-value { font-size: 32px; font-weight: 600; color: var(--sq-carbon); font-family: var(--sq-font-display); line-height: 1; }
+
+    /* Table */
+    .table-wrapper { background: var(--sq-paper); border: 1px solid var(--sq-platinum); border-radius: 8px; overflow: hidden; }
+    .sq-table th { background: #f8fafc; padding: 16px 24px; font-size: 12px; font-weight: 600; color: var(--sq-slate-gray); text-transform: uppercase; border-bottom: 1px solid var(--sq-platinum); }
+    .sq-table td { padding: 16px 24px; border-bottom: 1px solid var(--sq-cloud); vertical-align: middle; }
+    .sq-table tbody tr:hover td { background-color: #f8fafc; }
+    
+    /* Cell Styles */
+    .branch-name { font-weight: 600; font-size: 15px; color: var(--sq-carbon); }
+    .branch-address { font-size: 12px; color: var(--sq-slate-gray); margin-top: 4px; }
+    .metric-value { font-size: 15px; font-weight: 600; color: var(--sq-carbon); }
+
+    /* Modal */
+    .sq-modal { position: fixed !important; inset: 0 !important; background: rgba(0,0,0,0.5) !important; backdrop-filter: blur(4px) !important; z-index: 99999 !important; display: none !important; align-items: center !important; justify-content: center !important; }
+    .sq-modal.is-open { display: flex !important; }
+    .sq-modal__panel { background: var(--sq-paper) !important; border-radius: 12px !important; display: flex !important; flex-direction: column !important; width: 95% !important; max-width: 550px !important; }
+    .sq-modal__head { padding: 24px !important; border-bottom: 1px solid var(--sq-platinum) !important; display: flex !important; justify-content: space-between !important; }
+    .sq-modal__body { padding: 24px !important; }
+    .sq-modal__foot { padding: 16px 24px !important; border-top: 1px solid var(--sq-platinum) !important; background: #f8fafc !important; display: flex !important; justify-content: flex-end !important; gap: 12px !important; }
+</style>
+
+<div class="sq-page-container">
+    
+    <div class="sq-dash-head" style="margin-bottom: 24px;">
         <div>
-            <h2 class="text-2xl font-bold text-white">Branch Management</h2>
-            <p class="text-gray-400">Manage your store locations, managers, and HQ controls.</p>
+            <h1 class="sq-h1">Branch Network</h1>
+            <p class="sq-sub">Monitor performance, stock levels, and staff across all locations.</p>
         </div>
-        <div class="flex gap-3 w-full md:w-auto">
-            <form method="GET" class="relative flex-1 md:w-64">
-                <i class="fas fa-search absolute left-3 top-3 text-gray-500"></i>
-                <input type="text" name="search" value="<?= htmlspecialchars($search) ?>" placeholder="Search branches..." class="w-full bg-[#242B38] border border-gray-600 text-white pl-10 pr-4 py-2 rounded-lg focus:outline-none focus:border-orange-500">
-            </form>
-            <button onclick="openModal()" class="bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 px-4 rounded-lg shadow-lg transition flex items-center whitespace-nowrap">
-                <i class="fas fa-plus mr-2"></i> Add Branch
+    </div>
+
+    <!-- Alerts -->
+    <?php if ($action_msg): ?><div class="sq-alert sq-alert--success"><?= htmlspecialchars($action_msg) ?></div><?php endif; ?>
+    <?php if ($error_msg): ?><div class="sq-alert sq-alert--error"><?= htmlspecialchars($error_msg) ?></div><?php endif; ?>
+
+    <!-- Toolbar -->
+    <div class="toolbar-row">
+        <form method="GET" style="margin: 0;">
+            <div class="toolbar-search">
+                <i class="fas fa-search"></i>
+                <input type="text" name="search" value="<?= htmlspecialchars($search) ?>" placeholder="Search branches...">
+            </div>
+        </form>
+        <div style="display: flex; gap: 12px;">
+            <a href="stock_transfers.php" class="sq-btn sq-btn--outline" style="height: 44px;"><i class="fas fa-exchange-alt"></i> Transfer Stock</a>
+            <button type="button" onclick="openModal()" class="sq-btn sq-btn--primary" style="height: 44px;">
+                <i class="fas fa-plus"></i> Add Branch
             </button>
         </div>
     </div>
 
-    <?php if(isset($_GET['msg'])): ?>
-        <div class="bg-green-900 border-l-4 border-green-500 text-green-300 p-4 mb-6 rounded shadow-sm">
-            <?= htmlspecialchars($_GET['msg']) ?>
+    <!-- Global KPIs -->
+    <div class="kpi-row">
+        <div class="kpi-card">
+            <div class="kpi-label">Total Branches</div>
+            <div class="kpi-value"><?= number_format($total_branches) ?></div>
         </div>
-    <?php endif; ?>
+        <div class="kpi-card">
+            <div class="kpi-label">Network Sales (Today)</div>
+            <div class="kpi-value" style="color: #10b981;">Ksh <?= number_format($total_network_sales, 2) ?></div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Total Network Stock Value</div>
+            <div class="kpi-value" style="color: var(--sq-signal-blue);">Ksh <?= number_format($total_network_stock, 2) ?></div>
+        </div>
+    </div>
 
-    <!-- Branch Table -->
-    <div class="bg-[#242B38] rounded-xl shadow-lg border border-gray-700 overflow-hidden">
-        <div class="overflow-x-auto">
-            <table class="w-full text-sm text-left text-gray-300">
-                <thead class="text-xs text-gray-400 uppercase bg-[#1A1F2B] border-b border-gray-700">
-                    <tr>
-                        <th class="px-6 py-4">Branch / Manager</th>
-                        <th class="px-6 py-4">Contact / Address</th>
-                        <th class="px-6 py-4 text-center">Type</th>
-                        <th class="px-6 py-4 text-center">Status</th>
-                        <th class="px-6 py-4">Date Added</th>
-                        <th class="px-6 py-4 text-center">Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php if(empty($branches)): ?>
-                        <tr><td colspan="6" class="px-6 py-8 text-center text-gray-500">No branches found. Click "Add Branch" to get started.</td></tr>
-                    <?php else: ?>
-                        <?php foreach($branches as $b): ?>
-                            <tr class="border-b border-gray-700 hover:bg-[#2D3748] transition">
-                                <td class="px-6 py-4">
-                                    <div class="font-bold text-white text-base"><?= htmlspecialchars($b['branch_name']) ?></div>
-                                    <?php if(!empty($b['manager_name'])): ?>
-                                        <div class="text-xs text-orange-400 mt-1"><i class="fas fa-user-tie mr-1"></i> <?= htmlspecialchars($b['manager_name']) ?></div>
+    <!-- Advanced Data Table -->
+    <div class="table-wrapper">
+        <table class="sq-table">
+            <thead>
+                <tr>
+                    <th>Branch Location</th>
+                    <th>Manager</th>
+                    <th style="text-align:right;">Today's Sales</th>
+                    <th style="text-align:right;">Stock Value</th>
+                    <th style="text-align:center;">Staff</th>
+                    <th style="text-align:center;">Status</th>
+                    <th style="text-align:right;">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php if (empty($branches)): ?>
+                    <tr><td colspan="7" style="text-align:center; padding:48px;">No branches found.</td></tr>
+                <?php else: ?>
+                    <?php foreach($branches as $b): ?>
+                        <tr>
+                            <td>
+                                <div class="branch-name">
+                                    <?= htmlspecialchars($b['branch_name']) ?>
+                                    <?php if(($b['branch_type'] ?? '') === 'HQ'): ?>
+                                        <span class="sq-badge sq-badge--signal" style="margin-left: 8px; font-size: 10px;">HQ</span>
                                     <?php endif; ?>
-                                </td>
-                                <td class="px-6 py-4">
-                                    <div class="text-gray-300"><?= htmlspecialchars($b['address'] ?? 'N/A') ?></div>
-                                    <?php if(!empty($b['phone'])): ?>
-                                        <div class="text-xs text-gray-500 font-mono mt-1"><i class="fas fa-phone mr-1"></i> <?= htmlspecialchars($b['phone']) ?></div>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="px-6 py-4 text-center">
-                                    <?php if(($b['branch_type'] ?? 'Branch') === 'HQ'): ?>
-                                        <span class="bg-purple-900 text-purple-300 text-xs font-bold px-3 py-1 rounded-full border border-purple-700">
-                                            <i class="fas fa-crown mr-1"></i> HQ
-                                        </span>
-                                    <?php else: ?>
-                                        <span class="bg-blue-900 text-blue-300 text-xs font-bold px-3 py-1 rounded-full border border-blue-700">
-                                            <i class="fas fa-store mr-1"></i> Branch
-                                        </span>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="px-6 py-4 text-center">
-                                    <?php if(($b['status'] ?? 'Active') === 'Active'): ?>
-                                        <span class="bg-green-900 text-green-300 text-xs font-bold px-3 py-1 rounded-full border border-green-700">Active</span>
-                                    <?php else: ?>
-                                        <span class="bg-red-900 text-red-300 text-xs font-bold px-3 py-1 rounded-full border border-red-700">Inactive</span>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="px-6 py-4 text-xs"><?= date('M d, Y', strtotime($b['created_at'])) ?></td>
-                                <td class="px-6 py-4 text-center space-x-3">
-                                    <button onclick='editBranch(<?= json_encode($b) ?>)' class="text-blue-400 hover:text-blue-300 transition"><i class="fas fa-edit"></i></button>
-                                    <?php if($b['id'] != 1): ?>
-                                    <form action="../actions/branch_action.php" method="POST" class="inline-block" onsubmit="return confirm('Delete this branch?');">
-                                        <input type="hidden" name="action" value="delete">
-                                        <input type="hidden" name="id" value="<?= $b['id'] ?>">
-                                        <button type="submit" class="text-red-400 hover:text-red-300 transition"><i class="fas fa-trash"></i></button>
-                                    </form>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    <?php endif; ?>
-                </tbody>
-            </table>
-        </div>
+                                </div>
+                                <div class="branch-address"><i class="fas fa-map-marker-alt"></i> <?= htmlspecialchars($b['address'] ?? 'No address') ?></div>
+                            </td>
+                            <td style="font-weight: 500;"><?= htmlspecialchars($b['manager_name'] ?? 'Unassigned') ?></td>
+                            <td style="text-align:right;">
+                                <div class="metric-value" style="color: #10b981;">Ksh <?= number_format($b['today_sales'], 2) ?></div>
+                            </td>
+                            <td style="text-align:right;">
+                                <div class="metric-value">Ksh <?= number_format($b['stock_value'], 2) ?></div>
+                            </td>
+                            <td style="text-align:center;">
+                                <span class="sq-badge sq-badge--neutral"><i class="fas fa-users" style="font-size:10px;"></i> <?= number_format($b['staff_count']) ?></span>
+                            </td>
+                            <td style="text-align:center;">
+                                <span class="sq-badge <?= ($b['status'] ?? 'Active') === 'Active' ? 'sq-badge--success' : 'sq-badge--error' ?>">
+                                    <?= htmlspecialchars($b['status'] ?? 'Active') ?>
+                                </span>
+                            </td>
+                            <td style="text-align:right;">
+                                <a href="dashboard.php?branch=<?= $b['id'] ?>" class="sq-btn sq-btn--ghost sq-btn--sm" title="View Branch Dashboard">
+                                    <i class="fas fa-chart-pie"></i>
+                                </a>
+                                <button type="button" onclick='editBranch(<?= json_encode($b) ?>)' class="sq-btn sq-btn--outline sq-btn--sm">
+                                    <i class="fas fa-pen"></i> Edit
+                                </button>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </tbody>
+        </table>
     </div>
 </div>
 
-<!-- Dark Theme Modal -->
-<div id="branchModal" class="fixed inset-0 bg-black bg-opacity-70 backdrop-blur-sm hidden items-center justify-center z-50 transition-opacity">
-    <div class="bg-[#242B38] rounded-xl shadow-2xl w-full max-w-lg mx-4 overflow-hidden border border-gray-700">
-        
-        <div class="px-6 py-4 border-b border-gray-700 flex justify-between items-center bg-[#1A1F2B]">
-            <h3 id="modalTitle" class="text-lg font-bold text-white">Add New Branch</h3>
-            <button onclick="closeModal()" class="text-gray-400 hover:text-red-400 focus:outline-none transition">
-                <i class="fas fa-times fa-lg"></i>
-            </button>
+<!-- Branch Modal (Add/Edit) -->
+<div id="branchModal" class="sq-modal">
+    <div class="sq-modal__panel">
+        <div class="sq-modal__head">
+            <h3 id="modalTitle" style="margin:0; font-size: 20px; font-weight: 600;">Add New Branch</h3>
+            <button type="button" onclick="closeModal()" style="background:var(--sq-cloud); border:none; width:32px; height:32px; border-radius:50%; cursor:pointer;"><i class="fas fa-times"></i></button>
         </div>
         
-        <form action="../actions/branch_action.php" method="POST" class="p-6">
-            <input type="hidden" name="action" id="formAction" value="add">
-            <input type="hidden" name="id" id="branchId" value="">
+        <form method="POST" action="">
+            <div class="sq-modal__body">
+                <input type="hidden" name="action" id="formAction" value="add">
+                <input type="hidden" name="id" id="branchId" value="">
 
-            <div class="grid grid-cols-2 gap-4 mb-4">
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Branch Name *</label>
-                    <input type="text" name="branch_name" id="branch_name" required class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition" placeholder="e.g. Thika Branch">
+                <div style="margin-bottom: 20px;">
+                    <label class="sq-field-label">Branch Name *</label>
+                    <input type="text" name="branch_name" id="branch_name" required class="sq-input" placeholder="e.g. Downtown Store">
                 </div>
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Branch Type</label>
-                    <select name="branch_type" id="branch_type" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition">
-                        <option value="Branch">Standard Branch</option>
-                        <option value="HQ">Headquarters (HQ)</option>
+
+                <div style="margin-bottom: 20px;">
+                    <label class="sq-field-label">Assign Manager</label>
+                    <select name="manager_id" id="manager_id" class="sq-select">
+                        <option value="">— Unassigned —</option>
+                        <?php foreach($managers as $m): ?>
+                            <option value="<?= $m['id'] ?>"><?= htmlspecialchars($m['username']) ?></option>
+                        <?php endforeach; ?>
                     </select>
                 </div>
-            </div>
 
-            <div class="grid grid-cols-2 gap-4 mb-4">
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Branch Phone</label>
-                    <input type="text" name="phone" id="phone" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition font-mono" placeholder="07XX XXX XXX">
+                <div style="margin-bottom: 20px;">
+                    <label class="sq-field-label">Physical Address</label>
+                    <textarea name="address" id="address" class="sq-textarea" rows="2"></textarea>
                 </div>
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Branch Manager</label>
-                    <input type="text" name="manager_name" id="manager_name" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition" placeholder="e.g. Faith W.">
-                </div>
-            </div>
 
-            <div class="mb-4">
-                <label class="block text-sm font-medium text-gray-300 mb-1">Physical Address</label>
-                <input type="text" name="address" id="address" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition" placeholder="e.g. Thika, Kenya">
-            </div>
-
-            <div class="grid grid-cols-2 gap-4 mb-6">
-                <div>
-                    <label class="block text-sm font-medium text-gray-300 mb-1">Status</label>
-                    <select name="status" id="status" class="w-full bg-[#1A1F2B] border border-gray-600 text-white rounded-lg p-3 focus:outline-none focus:border-orange-500 transition">
-                        <option value="Active">Active</option>
-                        <option value="Inactive">Inactive / Temporarily Closed</option>
-                    </select>
-                </div>
-                <div class="flex items-center mt-6">
-                    <input type="checkbox" name="require_cash_count" id="require_cash_count" value="1" class="w-4 h-4 text-orange-500 bg-gray-700 border-gray-600 rounded focus:ring-orange-500">
-                    <label for="require_cash_count" class="ml-2 text-sm text-gray-300">Require Cash Reconciliation</label>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+                    <div>
+                        <label class="sq-field-label">Branch Type</label>
+                        <select name="branch_type" id="branch_type" class="sq-select">
+                            <option value="Branch">Standard Branch</option>
+                            <option value="HQ">Headquarters (HQ)</option>
+                            <option value="Warehouse">Warehouse</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="sq-field-label">Status</label>
+                        <select name="status" id="status" class="sq-select">
+                            <option value="Active">Active</option>
+                            <option value="Inactive">Inactive</option>
+                        </select>
+                    </div>
                 </div>
             </div>
 
-            <div class="flex justify-end gap-3 pt-4 border-t border-gray-700">
-                <button type="button" onclick="closeModal()" class="px-4 py-2 bg-gray-700 text-white rounded-lg hover:bg-gray-600 transition">Cancel</button>
-                <button type="submit" class="px-6 py-2 bg-orange-500 text-white font-bold rounded-lg shadow hover:bg-orange-600 transition">Save Branch</button>
+            <div class="sq-modal__foot">
+                <button type="button" onclick="closeModal()" class="sq-btn sq-btn--ghost">Cancel</button>
+                <button type="submit" class="sq-btn sq-btn--primary">Save Branch</button>
             </div>
         </form>
     </div>
@@ -188,42 +279,44 @@ require_once '../includes/sidebar.php';
 
 <script>
     const modal = document.getElementById('branchModal');
-    
+
     function openModal() {
         document.getElementById('modalTitle').innerText = 'Add New Branch';
         document.getElementById('formAction').value = 'add';
         document.getElementById('branchId').value = '';
+        
         document.getElementById('branch_name').value = '';
+        document.getElementById('manager_id').value = '';
         document.getElementById('address').value = '';
         document.getElementById('branch_type').value = 'Branch';
-        document.getElementById('phone').value = '';
-        document.getElementById('manager_name').value = '';
         document.getElementById('status').value = 'Active';
-        document.getElementById('require_cash_count').checked = false;
         
-        modal.classList.remove('hidden');
-        modal.classList.add('flex');
+        modal.classList.add('is-open');
+        document.body.style.overflow = 'hidden';
     }
 
     function closeModal() {
-        modal.classList.add('hidden');
-        modal.classList.remove('flex');
+        modal.classList.remove('is-open');
+        document.body.style.overflow = 'auto';
     }
 
     function editBranch(branch) {
         document.getElementById('modalTitle').innerText = 'Edit Branch';
         document.getElementById('formAction').value = 'edit';
         document.getElementById('branchId').value = branch.id;
-        document.getElementById('branch_name').value = branch.branch_name;
+        
+        document.getElementById('branch_name').value = branch.branch_name || '';
+        document.getElementById('manager_id').value = branch.manager_id || '';
         document.getElementById('address').value = branch.address || '';
         document.getElementById('branch_type').value = branch.branch_type || 'Branch';
-        document.getElementById('phone').value = branch.phone || '';
-        document.getElementById('manager_name').value = branch.manager_name || '';
         document.getElementById('status').value = branch.status || 'Active';
-        document.getElementById('require_cash_count').checked = branch.require_cash_count == 1;
         
-        modal.classList.remove('hidden');
-        modal.classList.add('flex');
+        modal.classList.add('is-open');
+        document.body.style.overflow = 'hidden';
+    }
+
+    window.onclick = function(event) {
+        if (event.target == modal) closeModal();
     }
 </script>
 
